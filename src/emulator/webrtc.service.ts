@@ -18,6 +18,7 @@ export interface WebRTCSession {
   videoTrack: any;
   audioTrack: any;
   dataChannel: any;
+  audioDataChannel: any; // Dedicated channel for audio data
   isConnected: boolean;
   inputCallback?: (data: any) => void;
 }
@@ -62,6 +63,12 @@ export class WebRTCService {
       maxRetransmits: 0, // Unreliable for lowest latency
     });
 
+    // Create dedicated audio data channel for reliable audio streaming
+    const audioDataChannel = peerConnection.createDataChannel('audio', {
+      ordered: true,
+      maxRetransmits: 3, // Some reliability for audio
+    });
+
     const session: WebRTCSession = {
       id: sessionId,
       gameSessionId,
@@ -71,6 +78,7 @@ export class WebRTCService {
       videoTrack,
       audioTrack,
       dataChannel,
+      audioDataChannel,
       isConnected: false,
     };
 
@@ -340,16 +348,39 @@ export class WebRTCService {
         resampledData.length / channels,
       );
 
-      // RTCAudioSource.onData expects this format
-      const audioFrame = {
-        samples: resampledData,
-        sampleRate: targetSampleRate,
-        bitsPerSample: 16,
-        channelCount: channels,
-        numberOfFrames: resampledSamplesPerChannel,
-      };
+      // Method 1: Send via RTCAudioSource (WebRTC track)
+      try {
+        const audioFrame = {
+          samples: resampledData,
+          sampleRate: targetSampleRate,
+          bitsPerSample: 16,
+          channelCount: channels,
+          numberOfFrames: resampledSamplesPerChannel,
+        };
+        session.audioSource.onData(audioFrame);
+      } catch (trackError) {
+        // Track method failed, rely on data channel
+        if (Math.random() < 0.01) {
+          this.logger.warn(`Audio track send failed:`, trackError);
+        }
+      }
 
-      session.audioSource.onData(audioFrame);
+      // Method 2: Send via DataChannel as fallback/primary
+      if (
+        session.audioDataChannel &&
+        session.audioDataChannel.readyState === 'open'
+      ) {
+        // Send audio data as binary with metadata header
+        const header = Buffer.alloc(12);
+        header.writeUInt32LE(targetSampleRate, 0);
+        header.writeUInt32LE(channels, 4);
+        header.writeUInt32LE(resampledData.length, 8);
+
+        const audioBuffer = Buffer.from(resampledData.buffer);
+        const packet = Buffer.concat([header, audioBuffer]);
+
+        session.audioDataChannel.send(packet);
+      }
     } catch (error) {
       // Only log occasionally to avoid spam
       if (Math.random() < 0.01) {
