@@ -28,10 +28,12 @@ export class WebRTCService {
   private readonly logger = new Logger(WebRTCService.name);
   private sessions = new Map<string, WebRTCSession>();
 
-  // ICE servers configuration
+  // ICE servers configuration - optimized for low latency
   private readonly iceServers = [
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun2.l.google.com:19302' },
+    { urls: 'stun:stun3.l.google.com:19302' },
   ];
 
   async createSession(
@@ -40,10 +42,12 @@ export class WebRTCService {
   ): Promise<string> {
     const sessionId = `webrtc_${clientId}_${Date.now()}`;
 
-    // Create peer connection
+    // Create peer connection with low latency optimizations
     const peerConnection = new RTCPeerConnection({
       iceServers: this.iceServers,
-    });
+      iceCandidatePoolSize: 10, // Pre-gather candidates for faster connection
+      bundlePolicy: 'max-bundle', // Bundle all media on single transport
+    } as any);
 
     // Create video source and track
     const videoSource = new RTCVideoSource();
@@ -57,16 +61,16 @@ export class WebRTCService {
     peerConnection.addTrack(videoTrack);
     peerConnection.addTrack(audioTrack);
 
-    // Create data channel for input (low latency, ordered)
+    // Create data channel for input (ultra-low latency, unreliable)
     const dataChannel = peerConnection.createDataChannel('input', {
-      ordered: true,
+      ordered: false, // Unordered for lowest latency
       maxRetransmits: 0, // Unreliable for lowest latency
     });
 
-    // Create dedicated audio data channel for reliable audio streaming
+    // Create dedicated audio data channel with optimized settings
     const audioDataChannel = peerConnection.createDataChannel('audio', {
-      ordered: true,
-      maxRetransmits: 3, // Some reliability for audio
+      ordered: true, // Keep audio ordered
+      maxRetransmits: 0, // No retransmits for low latency - drop late packets
     });
 
     const session: WebRTCSession = {
@@ -295,7 +299,7 @@ export class WebRTCService {
   }
 
   /**
-   * Send audio samples through WebRTC
+   * Send audio samples through WebRTC with low latency optimization
    * @param sessionId WebRTC session ID
    * @param audioData PCM audio samples (Int16)
    * @param sampleRate Sample rate (e.g., 32040)
@@ -309,17 +313,9 @@ export class WebRTCService {
   ): void {
     const session = this.sessions.get(sessionId);
     if (!session) {
-      if (Math.random() < 0.01) {
-        this.logger.warn(`[sendAudioSamples] Session ${sessionId} not found`);
-      }
       return;
     }
     if (!session.isConnected) {
-      if (Math.random() < 0.01) {
-        this.logger.warn(
-          `[sendAudioSamples] Session ${sessionId} not connected yet`,
-        );
-      }
       return;
     }
 
@@ -348,7 +344,7 @@ export class WebRTCService {
         resampledData.length / channels,
       );
 
-      // Method 1: Send via RTCAudioSource (WebRTC track)
+      // Method 1: Send via RTCAudioSource (WebRTC track) - for browsers that support it
       try {
         const audioFrame = {
           samples: resampledData,
@@ -358,34 +354,37 @@ export class WebRTCService {
           numberOfFrames: resampledSamplesPerChannel,
         };
         session.audioSource.onData(audioFrame);
-      } catch (trackError) {
-        // Track method failed, rely on data channel
-        if (Math.random() < 0.01) {
-          this.logger.warn(`Audio track send failed:`, trackError);
-        }
+      } catch {
+        // Track method failed silently
       }
 
-      // Method 2: Send via DataChannel as fallback/primary
+      // Method 2: Send via DataChannel - primary method for reliability
       if (
         session.audioDataChannel &&
         session.audioDataChannel.readyState === 'open'
       ) {
-        // Send audio data as binary with metadata header
+        // Send audio data as binary with metadata header (12 bytes)
         const header = Buffer.alloc(12);
         header.writeUInt32LE(targetSampleRate, 0);
         header.writeUInt32LE(channels, 4);
         header.writeUInt32LE(resampledData.length, 8);
 
-        const audioBuffer = Buffer.from(resampledData.buffer);
+        // Convert Int16Array to Buffer
+        const audioBuffer = Buffer.from(
+          resampledData.buffer,
+          resampledData.byteOffset,
+          resampledData.byteLength,
+        );
         const packet = Buffer.concat([header, audioBuffer]);
 
-        session.audioDataChannel.send(packet);
+        try {
+          session.audioDataChannel.send(packet);
+        } catch {
+          // Data channel send failed silently
+        }
       }
-    } catch (error) {
-      // Only log occasionally to avoid spam
-      if (Math.random() < 0.01) {
-        this.logger.error(`Failed to send audio samples:`, error);
-      }
+    } catch {
+      // Silent fail to avoid log spam
     }
   }
 
