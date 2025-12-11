@@ -38,43 +38,42 @@ export class WebRTCService {
 
   // IMA ADPCM Tables
   private readonly indexTable = [
-    -1, -1, -1, -1, 2, 4, 6, 8,
-    -1, -1, -1, -1, 2, 4, 6, 8
+    -1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8,
   ];
 
   private readonly stepTable = [
-    7, 8, 9, 10, 11, 12, 13, 14, 16, 17,
-    19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
-    50, 55, 60, 66, 73, 80, 88, 97, 107, 118,
-    130, 143, 157, 173, 190, 209, 230, 253, 279, 307,
-    337, 371, 408, 449, 494, 544, 598, 658, 724, 796,
-    876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066,
-    2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358,
-    5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899,
-    15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
+    50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230,
+    253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963,
+    1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024,
+    3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493,
+    10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086,
+    29794, 32767,
   ];
 
   private encodeADPCM(samples: Int16Array): Buffer {
     // Simple mono/stereo ADPCM encoder
     // Returns Buffer with: [PredictedL(2)][IndexL(1)][Reserved(1)] + [PredictedR(2)][IndexR(1)][Reserved(1)] (if stereo) + Data
-    
+
     const channels = 2; // Assuming stereo for now as per sendAudioSamples
     const buffer = Buffer.alloc(8 + Math.ceil(samples.length / 2)); // Header + 4 bits per sample
     let bufferIdx = 0;
 
     // We process stereo interleaved: L R L R...
     // But ADPCM is usually per channel. For simplicity, let's encode interleaved nibbles: L-nibble R-nibble
-    
+
     let predictedSample = [0, 0];
     let index = [0, 0];
-    
+
     // Write initial state
     for (let ch = 0; ch < channels; ch++) {
       predictedSample[ch] = samples[ch]; // Start with first sample
       index[ch] = 0;
-      
-      buffer.writeInt16LE(predictedSample[ch], bufferIdx); bufferIdx += 2;
-      buffer.writeInt8(index[ch], bufferIdx); bufferIdx += 1;
+
+      buffer.writeInt16LE(predictedSample[ch], bufferIdx);
+      bufferIdx += 2;
+      buffer.writeInt8(index[ch], bufferIdx);
+      bufferIdx += 1;
       bufferIdx += 1; // Reserved
     }
 
@@ -82,69 +81,67 @@ export class WebRTCService {
     // We start from sample 1 since sample 0 is the initial state
     // Actually, standard is to encode all, but let's stick to simple:
     // Store initial state, then encode deltas.
-    
+
     let byte = 0;
     let bitPos = 0; // 0 = low nibble, 4 = high nibble
-    
+
     for (let i = 0; i < samples.length; i++) {
       const ch = i % channels;
       const sample = samples[i];
-      
+
       const step = this.stepTable[index[ch]];
       let diff = sample - predictedSample[ch];
       let sign = 0;
-      
+
       if (diff < 0) {
         sign = 8;
         diff = -diff;
       }
-      
+
       let delta = sign;
-      let vpdiff = (step >> 3);
-      
+      let vpdiff = step >> 3;
+
       if (diff >= step) {
         delta |= 4;
         diff -= step;
         vpdiff += step;
       }
-      if (diff >= (step >> 1)) {
+      if (diff >= step >> 1) {
         delta |= 2;
-        diff -= (step >> 1);
-        vpdiff += (step >> 1);
+        diff -= step >> 1;
+        vpdiff += step >> 1;
       }
-      if (diff >= (step >> 2)) {
+      if (diff >= step >> 2) {
         delta |= 1;
-        vpdiff += (step >> 2);
+        vpdiff += step >> 2;
       }
-      
-      if ((delta & 8) !== 0)
-        predictedSample[ch] -= vpdiff;
-      else
-        predictedSample[ch] += vpdiff;
-        
+
+      if ((delta & 8) !== 0) predictedSample[ch] -= vpdiff;
+      else predictedSample[ch] += vpdiff;
+
       if (predictedSample[ch] > 32767) predictedSample[ch] = 32767;
       else if (predictedSample[ch] < -32768) predictedSample[ch] = -32768;
-      
+
       index[ch] += this.indexTable[delta & 7];
       if (index[ch] < 0) index[ch] = 0;
       else if (index[ch] > 88) index[ch] = 88;
-      
+
       // Pack nibble
       if (bitPos === 0) {
-        byte = delta & 0x0F;
+        byte = delta & 0x0f;
         bitPos = 4;
       } else {
-        byte |= (delta & 0x0F) << 4;
+        byte |= (delta & 0x0f) << 4;
         buffer[bufferIdx++] = byte;
         bitPos = 0;
       }
     }
-    
+
     // If we have an odd nibble left (shouldn't happen with stereo aligned data but good to be safe)
     if (bitPos === 4) {
       buffer[bufferIdx++] = byte;
     }
-    
+
     return buffer.slice(0, bufferIdx);
   }
 
@@ -256,20 +253,21 @@ export class WebRTCService {
     dataChannel.onmessage = (event: { data: any }) => {
       try {
         let data;
-        
+
         // Check for binary data (Buffer or ArrayBuffer)
-        const isBinary = Buffer.isBuffer(event.data) || event.data instanceof ArrayBuffer;
-        
+        const isBinary =
+          Buffer.isBuffer(event.data) || event.data instanceof ArrayBuffer;
+
         if (isBinary) {
           // Binary protocol: [ButtonID, State]
-          const buffer = Buffer.isBuffer(event.data) 
-            ? event.data 
+          const buffer = Buffer.isBuffer(event.data)
+            ? event.data
             : Buffer.from(event.data);
-            
+
           if (buffer.length === 2) {
             const buttonId = buffer[0];
             const state = buffer[1] === 1 ? 'down' : 'up';
-            
+
             const BUTTON_MAP_REV: Record<number, string> = {
               0: 'A',
               1: 'B',
@@ -282,14 +280,14 @@ export class WebRTCService {
               8: 'L',
               9: 'R',
             };
-            
+
             const button = BUTTON_MAP_REV[buttonId];
             if (button) {
               data = { type: 'input', button, state };
             }
           }
-        } 
-        
+        }
+
         // Fallback to JSON if not binary or parsing failed
         if (!data && typeof event.data === 'string') {
           data = JSON.parse(event.data);
@@ -298,15 +296,15 @@ export class WebRTCService {
         if (data) {
           // Only log occasionally to avoid spamming logs with inputs
           if (Math.random() < 0.01) {
-             this.logger.log(
-              `[${id}] Input received: ${JSON.stringify(data)}`,
-            );
+            this.logger.log(`[${id}] Input received: ${JSON.stringify(data)}`);
           }
-          
+
           if (session.inputCallback) {
             session.inputCallback(data);
           } else {
-            this.logger.warn(`[${id}] No input callback registered for session`);
+            this.logger.warn(
+              `[${id}] No input callback registered for session`,
+            );
           }
         }
       } catch (error) {
@@ -327,7 +325,22 @@ export class WebRTCService {
 
     try {
       const offer = await session.peerConnection.createOffer();
-      await session.peerConnection.setLocalDescription(offer);
+
+      // Optimize SDP for low latency gaming
+      let sdp = offer.sdp;
+
+      // Set max bandwidth to 5Mbps (5000 kbps) to prevent congestion
+      // This helps keep latency low by avoiding buffer bloat
+      if (sdp?.includes('m=video')) {
+        sdp = sdp.replace(/(m=video .*\r\n)/, '$1b=AS:5000\r\n');
+      }
+
+      const optimizedOffer = new RTCSessionDescription({
+        type: offer.type,
+        sdp: sdp,
+      });
+
+      await session.peerConnection.setLocalDescription(optimizedOffer);
       return session.peerConnection.localDescription;
     } catch (error) {
       this.logger.error(
