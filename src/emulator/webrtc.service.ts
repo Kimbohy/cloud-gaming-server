@@ -143,14 +143,59 @@ export class WebRTCService {
     // Handle incoming messages on the data channel
     dataChannel.onmessage = (event: { data: any }) => {
       try {
-        const data = JSON.parse(event.data);
-        this.logger.log(
-          `[${id}] Data channel message received: ${JSON.stringify(data)}`,
-        );
-        if (session.inputCallback) {
-          session.inputCallback(data);
-        } else {
-          this.logger.warn(`[${id}] No input callback registered for session`);
+        let data;
+        
+        // Check for binary data (Buffer or ArrayBuffer)
+        const isBinary = Buffer.isBuffer(event.data) || event.data instanceof ArrayBuffer;
+        
+        if (isBinary) {
+          // Binary protocol: [ButtonID, State]
+          const buffer = Buffer.isBuffer(event.data) 
+            ? event.data 
+            : Buffer.from(event.data);
+            
+          if (buffer.length === 2) {
+            const buttonId = buffer[0];
+            const state = buffer[1] === 1 ? 'down' : 'up';
+            
+            const BUTTON_MAP_REV: Record<number, string> = {
+              0: 'A',
+              1: 'B',
+              2: 'SELECT',
+              3: 'START',
+              4: 'UP',
+              5: 'DOWN',
+              6: 'LEFT',
+              7: 'RIGHT',
+              8: 'L',
+              9: 'R',
+            };
+            
+            const button = BUTTON_MAP_REV[buttonId];
+            if (button) {
+              data = { type: 'input', button, state };
+            }
+          }
+        } 
+        
+        // Fallback to JSON if not binary or parsing failed
+        if (!data && typeof event.data === 'string') {
+          data = JSON.parse(event.data);
+        }
+
+        if (data) {
+          // Only log occasionally to avoid spamming logs with inputs
+          if (Math.random() < 0.01) {
+             this.logger.log(
+              `[${id}] Input received: ${JSON.stringify(data)}`,
+            );
+          }
+          
+          if (session.inputCallback) {
+            session.inputCallback(data);
+          } else {
+            this.logger.warn(`[${id}] No input callback registered for session`);
+          }
         }
       } catch (error) {
         this.logger.error(
