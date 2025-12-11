@@ -215,12 +215,16 @@ export class WebRTCService {
         `[${id}] ICE connection state: ${peerConnection.iceConnectionState}`,
       );
 
-      if (peerConnection.iceConnectionState === 'connected') {
+      if (
+        peerConnection.iceConnectionState === 'connected' ||
+        peerConnection.iceConnectionState === 'completed'
+      ) {
         session.isConnected = true;
         this.logger.log(`[${id}] WebRTC connection established`);
       } else if (
         peerConnection.iceConnectionState === 'disconnected' ||
-        peerConnection.iceConnectionState === 'failed'
+        peerConnection.iceConnectionState === 'failed' ||
+        peerConnection.iceConnectionState === 'closed'
       ) {
         session.isConnected = false;
         this.logger.warn(`[${id}] WebRTC connection lost`);
