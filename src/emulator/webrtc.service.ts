@@ -461,7 +461,11 @@ export class WebRTCService {
     try {
       // Convert RGBA to I420 format (YUV420) using native C++ implementation
       // This is significantly faster than the JS implementation
-      const i420Frame = LibretroCore.convertRGBAToI420(frameData, width, height);
+      const i420Frame = LibretroCore.convertRGBAToI420(
+        frameData,
+        width,
+        height,
+      );
 
       // Send frame through video source
       session.videoSource.onFrame({
