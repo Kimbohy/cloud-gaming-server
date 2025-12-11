@@ -178,4 +178,15 @@ export class LibretroCore {
     this.unloadGame();
     this.unloadCore();
   }
+
+  /**
+   * Convert RGBA buffer to I420 (YUV420) using native C++ implementation
+   * This is much faster than doing it in JavaScript
+   */
+  static convertRGBAToI420(rgba: Buffer, width: number, height: number): Buffer {
+    if ((LibretroCoreClass as any).convertRGBAToI420) {
+      return (LibretroCoreClass as any).convertRGBAToI420(rgba, width, height);
+    }
+    throw new Error('Native convertRGBAToI420 not available');
+  }
 }

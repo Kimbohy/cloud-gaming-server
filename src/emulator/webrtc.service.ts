@@ -6,6 +6,7 @@ import {
   MediaStream,
   nonstandard,
 } from '@roamhq/wrtc';
+import { LibretroCore } from './libretro-wrapper';
 
 const { RTCAudioSource, RTCVideoSource } = nonstandard;
 
@@ -458,8 +459,9 @@ export class WebRTCService {
     }
 
     try {
-      // Convert RGBA to I420 format (YUV420)
-      const i420Frame = this.rgbaToI420(frameData, width, height);
+      // Convert RGBA to I420 format (YUV420) using native C++ implementation
+      // This is significantly faster than the JS implementation
+      const i420Frame = LibretroCore.convertRGBAToI420(frameData, width, height);
 
       // Send frame through video source
       session.videoSource.onFrame({
@@ -596,50 +598,6 @@ export class WebRTCService {
     }
 
     return output;
-  }
-
-  /**
-   * Convert RGBA to I420 (YUV420) format
-   */
-  private rgbaToI420(rgba: Buffer, width: number, height: number): Buffer {
-    const ySize = width * height;
-    const uvSize = (width / 2) * (height / 2);
-    const i420 = Buffer.alloc(ySize + uvSize * 2);
-
-    const yPlane = i420.subarray(0, ySize);
-    const uPlane = i420.subarray(ySize, ySize + uvSize);
-    const vPlane = i420.subarray(ySize + uvSize);
-
-    for (let y = 0; y < height; y++) {
-      for (let x = 0; x < width; x++) {
-        const rgbaIndex = (y * width + x) * 4;
-        const r = rgba[rgbaIndex];
-        const g = rgba[rgbaIndex + 1];
-        const b = rgba[rgbaIndex + 2];
-
-        // Convert RGB to Y
-        const yIndex = y * width + x;
-        yPlane[yIndex] = Math.max(
-          0,
-          Math.min(255, ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16),
-        );
-
-        // Calculate U and V for every 2x2 block
-        if (y % 2 === 0 && x % 2 === 0) {
-          const uvIndex = (y / 2) * (width / 2) + x / 2;
-          uPlane[uvIndex] = Math.max(
-            0,
-            Math.min(255, ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128),
-          );
-          vPlane[uvIndex] = Math.max(
-            0,
-            Math.min(255, ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128),
-          );
-        }
-      }
-    }
-
-    return i420;
   }
 
   getSession(sessionId: string): WebRTCSession | undefined {

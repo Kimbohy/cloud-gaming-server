@@ -16,6 +16,7 @@ Napi::Object LibretroAddon::Init(Napi::Env env, Napi::Object exports) {
         InstanceMethod("unloadGame", &LibretroAddon::UnloadGame),
         InstanceMethod("unloadCore", &LibretroAddon::UnloadCore),
         InstanceMethod("isActive", &LibretroAddon::IsActive),
+        StaticMethod("convertRGBAToI420", &LibretroAddon::ConvertRGBAToI420),
     });
 
     constructor = Napi::Persistent(func);
@@ -131,6 +132,65 @@ void LibretroAddon::UnloadCore(const Napi::CallbackInfo& info) {
 Napi::Value LibretroAddon::IsActive(const Napi::CallbackInfo& info) {
     Napi::Env env = info.Env();
     return Napi::Boolean::New(env, core.IsActive());
+}
+
+Napi::Value LibretroAddon::ConvertRGBAToI420(const Napi::CallbackInfo& info) {
+    Napi::Env env = info.Env();
+    
+    if (info.Length() < 3 || !info[0].IsBuffer() || !info[1].IsNumber() || !info[2].IsNumber()) {
+        Napi::TypeError::New(env, "Buffer, width, and height expected").ThrowAsJavaScriptException();
+        return env.Null();
+    }
+
+    Napi::Buffer<uint8_t> rgbaBuffer = info[0].As<Napi::Buffer<uint8_t>>();
+    int width = info[1].As<Napi::Number>().Int32Value();
+    int height = info[2].As<Napi::Number>().Int32Value();
+    
+    uint8_t* rgba = rgbaBuffer.Data();
+    size_t rgbaLen = rgbaBuffer.Length();
+    
+    if (rgbaLen < (size_t)(width * height * 4)) {
+         Napi::Error::New(env, "Buffer too small").ThrowAsJavaScriptException();
+         return env.Null();
+    }
+
+    int ySize = width * height;
+    int uvSize = (width / 2) * (height / 2);
+    size_t i420Size = ySize + uvSize * 2;
+    
+    // Allocate new buffer for I420
+    uint8_t* i420 = new uint8_t[i420Size];
+    
+    uint8_t* yPlane = i420;
+    uint8_t* uPlane = i420 + ySize;
+    uint8_t* vPlane = i420 + ySize + uvSize;
+    
+    // Conversion loop (optimized)
+    for (int y = 0; y < height; y++) {
+        for (int x = 0; x < width; x++) {
+            int rgbaIndex = (y * width + x) * 4;
+            uint8_t r = rgba[rgbaIndex];
+            uint8_t g = rgba[rgbaIndex + 1];
+            uint8_t b = rgba[rgbaIndex + 2];
+            
+            // Y
+            int yIndex = y * width + x;
+            // Standard BT.601 conversion
+            yPlane[yIndex] = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
+            
+            // U and V (2x2 subsampling)
+            if (y % 2 == 0 && x % 2 == 0) {
+                int uvIndex = (y / 2) * (width / 2) + (x / 2);
+                uPlane[uvIndex] = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
+                vPlane[uvIndex] = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
+            }
+        }
+    }
+    
+    // Create Napi::Buffer with finalizer to delete memory
+    return Napi::Buffer<uint8_t>::New(env, i420, i420Size, [](Napi::Env, uint8_t* data) {
+        delete[] data;
+    });
 }
 
 Napi::Object InitAll(Napi::Env env, Napi::Object exports) {
