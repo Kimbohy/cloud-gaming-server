@@ -182,16 +182,19 @@ export class EmulatorService {
       try {
         // Run one frame of emulation
         session.core.runFrame();
+        frameCount++;
 
         const width = session.core.getFrameWidth();
         const height = session.core.getFrameHeight();
         const rawFrameBuffer = session.core.getFrameBuffer();
 
         // Stream via WebRTC if enabled
+        // Limit to 30 FPS for video (send every 2nd frame)
         if (
           (session.streamMode === 'webrtc' || session.streamMode === 'both') &&
           this.webrtcService &&
-          rawFrameBuffer
+          rawFrameBuffer &&
+          frameCount % 2 === 0
         ) {
           // Send raw RGBA frame to all WebRTC sessions for this game
           const webrtcSessions =
@@ -221,10 +224,11 @@ export class EmulatorService {
           }
         }
 
-        // Stream via WebSocket if enabled
+        // Stream via WebSocket if enabled (also limited to 30 FPS)
         if (
-          session.streamMode === 'websocket' ||
-          session.streamMode === 'both'
+          (session.streamMode === 'websocket' ||
+            session.streamMode === 'both') &&
+          frameCount % 2 === 0
         ) {
           // Get the frame that was just rendered (PNG encoded for WebSocket)
           const frame = await this.getFrameStream(sessionId);
@@ -232,7 +236,6 @@ export class EmulatorService {
           // Emit frame to gateway
           if (frame && this.gatewayCallback) {
             this.gatewayCallback(sessionId, frame);
-            frameCount++;
           }
         }
 

@@ -26,6 +26,9 @@ private:
     void UnloadGame(const Napi::CallbackInfo& info);
     void UnloadCore(const Napi::CallbackInfo& info);
     Napi::Value IsActive(const Napi::CallbackInfo& info);
+    
+    // Static utility method for color conversion
+    static Napi::Value ConvertRGBAToI420(const Napi::CallbackInfo& info);
 };
 
 #endif // LIBRETRO_ADDON_H
