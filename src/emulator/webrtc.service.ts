@@ -36,6 +36,118 @@ export class WebRTCService {
     { urls: 'stun:stun3.l.google.com:19302' },
   ];
 
+  // IMA ADPCM Tables
+  private readonly indexTable = [
+    -1, -1, -1, -1, 2, 4, 6, 8,
+    -1, -1, -1, -1, 2, 4, 6, 8
+  ];
+
+  private readonly stepTable = [
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17,
+    19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
+    50, 55, 60, 66, 73, 80, 88, 97, 107, 118,
+    130, 143, 157, 173, 190, 209, 230, 253, 279, 307,
+    337, 371, 408, 449, 494, 544, 598, 658, 724, 796,
+    876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066,
+    2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358,
+    5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899,
+    15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767
+  ];
+
+  private encodeADPCM(samples: Int16Array): Buffer {
+    // Simple mono/stereo ADPCM encoder
+    // Returns Buffer with: [PredictedL(2)][IndexL(1)][Reserved(1)] + [PredictedR(2)][IndexR(1)][Reserved(1)] (if stereo) + Data
+    
+    const channels = 2; // Assuming stereo for now as per sendAudioSamples
+    const buffer = Buffer.alloc(8 + Math.ceil(samples.length / 2)); // Header + 4 bits per sample
+    let bufferIdx = 0;
+
+    // We process stereo interleaved: L R L R...
+    // But ADPCM is usually per channel. For simplicity, let's encode interleaved nibbles: L-nibble R-nibble
+    
+    let predictedSample = [0, 0];
+    let index = [0, 0];
+    
+    // Write initial state
+    for (let ch = 0; ch < channels; ch++) {
+      predictedSample[ch] = samples[ch]; // Start with first sample
+      index[ch] = 0;
+      
+      buffer.writeInt16LE(predictedSample[ch], bufferIdx); bufferIdx += 2;
+      buffer.writeInt8(index[ch], bufferIdx); bufferIdx += 1;
+      bufferIdx += 1; // Reserved
+    }
+
+    // Encode
+    // We start from sample 1 since sample 0 is the initial state
+    // Actually, standard is to encode all, but let's stick to simple:
+    // Store initial state, then encode deltas.
+    
+    let byte = 0;
+    let bitPos = 0; // 0 = low nibble, 4 = high nibble
+    
+    for (let i = 0; i < samples.length; i++) {
+      const ch = i % channels;
+      const sample = samples[i];
+      
+      const step = this.stepTable[index[ch]];
+      let diff = sample - predictedSample[ch];
+      let sign = 0;
+      
+      if (diff < 0) {
+        sign = 8;
+        diff = -diff;
+      }
+      
+      let delta = sign;
+      let vpdiff = (step >> 3);
+      
+      if (diff >= step) {
+        delta |= 4;
+        diff -= step;
+        vpdiff += step;
+      }
+      if (diff >= (step >> 1)) {
+        delta |= 2;
+        diff -= (step >> 1);
+        vpdiff += (step >> 1);
+      }
+      if (diff >= (step >> 2)) {
+        delta |= 1;
+        vpdiff += (step >> 2);
+      }
+      
+      if ((delta & 8) !== 0)
+        predictedSample[ch] -= vpdiff;
+      else
+        predictedSample[ch] += vpdiff;
+        
+      if (predictedSample[ch] > 32767) predictedSample[ch] = 32767;
+      else if (predictedSample[ch] < -32768) predictedSample[ch] = -32768;
+      
+      index[ch] += this.indexTable[delta & 7];
+      if (index[ch] < 0) index[ch] = 0;
+      else if (index[ch] > 88) index[ch] = 88;
+      
+      // Pack nibble
+      if (bitPos === 0) {
+        byte = delta & 0x0F;
+        bitPos = 4;
+      } else {
+        byte |= (delta & 0x0F) << 4;
+        buffer[bufferIdx++] = byte;
+        bitPos = 0;
+      }
+    }
+    
+    // If we have an odd nibble left (shouldn't happen with stereo aligned data but good to be safe)
+    if (bitPos === 4) {
+      buffer[bufferIdx++] = byte;
+    }
+    
+    return buffer.slice(0, bufferIdx);
+  }
+
   async createSession(
     gameSessionId: string,
     clientId: string,
@@ -408,19 +520,18 @@ export class WebRTCService {
         session.audioDataChannel &&
         session.audioDataChannel.readyState === 'open'
       ) {
-        // Send audio data as binary with metadata header (12 bytes)
-        const header = Buffer.alloc(12);
+        // Use ADPCM compression
+        const adpcmData = this.encodeADPCM(resampledData);
+
+        // Send audio data as binary with metadata header (16 bytes)
+        // Format: [SampleRate(4)][Channels(4)][Format(4)][Length(4)]
+        const header = Buffer.alloc(16);
         header.writeUInt32LE(targetSampleRate, 0);
         header.writeUInt32LE(channels, 4);
-        header.writeUInt32LE(resampledData.length, 8);
+        header.writeUInt32LE(1, 8); // Format: 1 = ADPCM
+        header.writeUInt32LE(adpcmData.length, 12);
 
-        // Convert Int16Array to Buffer
-        const audioBuffer = Buffer.from(
-          resampledData.buffer,
-          resampledData.byteOffset,
-          resampledData.byteLength,
-        );
-        const packet = Buffer.concat([header, audioBuffer]);
+        const packet = Buffer.concat([header, adpcmData]);
 
         try {
           session.audioDataChannel.send(packet);
