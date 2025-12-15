@@ -4,6 +4,7 @@ import * as path from 'path';
 import * as fs from 'fs';
 import sharp from 'sharp';
 import { LibretroCore } from './libretro-wrapper';
+import { LibretroWorkerManager } from './libretro-worker-manager';
 import { WebRTCService } from './webrtc.service';
 
 export interface GameSession {
@@ -11,12 +12,15 @@ export interface GameSession {
   romPath: string;
   process?: ChildProcess;
   core?: LibretroCore;
+  worker?: LibretroWorkerManager; // New: Worker process for isolation
   status: 'created' | 'running' | 'stopped';
   videoSocket?: string;
   audioSocket?: string;
   frameInterval?: NodeJS.Timeout;
   useNativeCore: boolean;
+  useWorker: boolean; // New: Use worker process for better isolation
   streamMode: 'websocket' | 'webrtc' | 'both'; // Streaming mode
+  lastFrameData?: any; // Cache for frame data
 }
 
 @Injectable()
@@ -58,6 +62,7 @@ export class EmulatorService {
       romPath: fullRomPath,
       status: 'created',
       useNativeCore: true, // Use native libretro core by default
+      useWorker: true, // Use worker process for complete isolation
       streamMode,
     };
 
@@ -78,17 +83,63 @@ export class EmulatorService {
       return;
     }
 
-    if (session.useNativeCore) {
-      // Use native libretro core
+    if (session.useWorker) {
+      // Use worker process for complete isolation
       try {
+        this.logger.log(
+          `[Session ${sessionId}] Creating worker process for isolated execution`,
+        );
+
+        const worker = new LibretroWorkerManager(sessionId);
+
+        // Start the worker with core and ROM
+        await worker.start(this.libretroCore, session.romPath);
+
+        session.worker = worker;
+        session.status = 'running';
+
+        // Set up frame callback
+        worker.onFrame((frameData) => {
+          session.lastFrameData = frameData;
+        });
+
+        worker.onError((error) => {
+          this.logger.error(`[Session ${sessionId}] Worker error:`, error);
+        });
+
+        // Start frame generation loop at 60fps
+        this.startWorkerFrameStreaming(sessionId);
+
+        this.logger.log(
+          `[Session ${sessionId}] Started successfully with worker process`,
+        );
+      } catch (error) {
+        this.logger.error(
+          `Failed to start worker for session ${sessionId}:`,
+          error,
+        );
+        throw error;
+      }
+    } else if (session.useNativeCore) {
+      // Use native libretro core (direct, less isolated)
+      try {
+        this.logger.log(
+          `[Session ${sessionId}] Creating new LibretroCore instance`,
+        );
         const core = new LibretroCore();
 
         // Load the mGBA core
+        this.logger.log(
+          `[Session ${sessionId}] Loading core from ${this.libretroCore}`,
+        );
         if (!core.loadCore(this.libretroCore)) {
           throw new Error('Failed to load libretro core');
         }
 
         // Load the game ROM
+        this.logger.log(
+          `[Session ${sessionId}] Loading ROM: ${session.romPath}`,
+        );
         if (!core.loadGame(session.romPath)) {
           throw new Error('Failed to load game ROM');
         }
@@ -100,7 +151,7 @@ export class EmulatorService {
         this.startNativeCoreFrameStreaming(sessionId);
 
         this.logger.log(
-          `Started session ${sessionId} with native libretro core`,
+          `[Session ${sessionId}] Started successfully with native libretro core`,
         );
       } catch (error) {
         this.logger.error(
@@ -123,6 +174,8 @@ export class EmulatorService {
       throw new Error(`Session ${sessionId} not found`);
     }
 
+    this.logger.log(`[Session ${sessionId}] Stopping session...`);
+
     // Mark as stopping first to prevent race conditions
     session.status = 'stopped';
 
@@ -130,18 +183,34 @@ export class EmulatorService {
     if (session.frameInterval) {
       clearInterval(session.frameInterval);
       session.frameInterval = undefined;
+      this.logger.log(`[Session ${sessionId}] Frame interval stopped`);
     }
 
     // Give a small delay for any in-flight frame operations to complete
     await new Promise((resolve) => setTimeout(resolve, 50));
 
+    // Clean up worker process if used
+    if (session.worker) {
+      try {
+        this.logger.log(`[Session ${sessionId}] Stopping worker...`);
+        await session.worker.stop();
+      } catch (error) {
+        this.logger.error(
+          `[Session ${sessionId}] Error stopping worker:`,
+          error,
+        );
+      }
+      session.worker = undefined;
+    }
+
     // Clean up the native core properly
     if (session.core) {
       try {
+        this.logger.log(`[Session ${sessionId}] Cleaning up core...`);
         session.core.cleanup();
       } catch (error) {
         this.logger.error(
-          `Error cleaning up core for session ${sessionId}:`,
+          `[Session ${sessionId}] Error cleaning up core:`,
           error,
         );
       }
@@ -160,16 +229,23 @@ export class EmulatorService {
 
     this.sessions.delete(sessionId);
 
-    this.logger.log(`Stopped session ${sessionId}`);
+    this.logger.log(`[Session ${sessionId}] Session fully stopped and removed`);
   }
 
   private startNativeCoreFrameStreaming(sessionId: string): void {
     const session = this.sessions.get(sessionId);
     if (!session || !session.core) return;
 
-    // Run emulator at 60fps and capture frames + audio
+    // Run emulator at 30fps to reduce CPU load when multiple sessions run
     let frameCount = 0;
+    let isProcessing = false;
+
     session.frameInterval = setInterval(async () => {
+      // Skip if already processing
+      if (isProcessing) {
+        return;
+      }
+
       // Check all conditions before running frame
       if (
         session.status !== 'running' ||
@@ -178,6 +254,8 @@ export class EmulatorService {
       ) {
         return;
       }
+
+      isProcessing = true;
 
       try {
         // Run one frame of emulation
@@ -290,8 +368,203 @@ export class EmulatorService {
           `Error running frame for session ${sessionId}:`,
           error,
         );
+      } finally {
+        isProcessing = false;
       }
-    }, 1000 / 60); // 60 FPS
+    }, 1000 / 30); // 30 FPS - Better performance with multiple sessions
+  }
+
+  private startWorkerFrameStreaming(sessionId: string): void {
+    const session = this.sessions.get(sessionId);
+    if (!session || !session.worker) return;
+
+    // Run emulator at 30fps to reduce CPU load when multiple sessions run
+    // Each worker process will internally run at 60fps, we just sample at 30fps
+    let frameCount = 0;
+    let isProcessing = false;
+
+    session.frameInterval = setInterval(async () => {
+      // Skip if already processing a frame
+      if (isProcessing) {
+        return;
+      }
+
+      // Check all conditions before running frame
+      if (
+        session.status !== 'running' ||
+        !session.worker ||
+        !session.worker.isActive()
+      ) {
+        return;
+      }
+
+      isProcessing = true;
+
+      try {
+        // Request a frame from the worker
+        session.worker.runFrame();
+
+        // Use setImmediate instead of setTimeout for better performance
+        await new Promise((resolve) => setImmediate(resolve));
+
+        if (!session.lastFrameData) {
+          return;
+        }
+
+        frameCount++;
+        const {
+          frame: rawFrameBuffer,
+          width,
+          height,
+          audio: audioBuffer,
+        } = session.lastFrameData;
+
+        // Validate data
+        if (!rawFrameBuffer || !width || !height) {
+          return;
+        }
+
+        // Ensure rawFrameBuffer is a Buffer for WebRTC
+        let frameBufferData: Buffer | null = null;
+
+        if (rawFrameBuffer) {
+          if (Buffer.isBuffer(rawFrameBuffer)) {
+            frameBufferData = rawFrameBuffer;
+          } else if (Array.isArray(rawFrameBuffer)) {
+            frameBufferData = Buffer.from(rawFrameBuffer);
+          } else {
+            this.logger.warn(
+              `[Session ${sessionId}] Invalid frame buffer type: ${typeof rawFrameBuffer}`,
+            );
+          }
+        }
+
+        // Stream via WebRTC if enabled
+        // Already at 30 FPS, no need to skip frames
+        if (
+          (session.streamMode === 'webrtc' || session.streamMode === 'both') &&
+          this.webrtcService &&
+          frameBufferData &&
+          frameBufferData.length > 0
+        ) {
+          const webrtcSessions =
+            this.webrtcService.getAllSessionsForGame(sessionId);
+
+          for (const webrtcSession of webrtcSessions) {
+            if (webrtcSession.isConnected) {
+              this.webrtcService.sendVideoFrame(
+                webrtcSession.id,
+                frameBufferData,
+                width,
+                height,
+              );
+            }
+          }
+        }
+
+        // Stream via WebSocket if enabled (already at 30 FPS)
+        if (
+          (session.streamMode === 'websocket' ||
+            session.streamMode === 'both') &&
+          frameBufferData
+        ) {
+          // Encode frame as PNG for WebSocket
+          try {
+            const png = await sharp(frameBufferData, {
+              raw: {
+                width,
+                height,
+                channels: 4,
+              },
+            })
+              .png()
+              .toBuffer();
+
+            const frame = {
+              width,
+              height,
+              data: png.toString('base64'),
+              format: 'png',
+              timestamp: Date.now(),
+            };
+
+            if (this.gatewayCallback) {
+              this.gatewayCallback(sessionId, frame);
+            }
+          } catch (error) {
+            this.logger.error(
+              `[Session ${sessionId}] Error encoding frame:`,
+              error,
+            );
+          }
+        }
+
+        // Handle audio - Only send if we have data
+        if (audioBuffer && audioBuffer.length > 0) {
+          // Ensure audioBuffer is a Buffer
+          let audioBufferData: Buffer | null = null;
+
+          if (Buffer.isBuffer(audioBuffer)) {
+            audioBufferData = audioBuffer;
+          } else if (Array.isArray(audioBuffer)) {
+            audioBufferData = Buffer.from(audioBuffer);
+          } else {
+            this.logger.warn(
+              `[Session ${sessionId}] Invalid audio buffer type: ${typeof audioBuffer}`,
+            );
+          }
+
+          if (!audioBufferData || audioBufferData.length === 0) {
+            return;
+          }
+
+          // Stream audio via WebRTC if enabled
+          if (
+            (session.streamMode === 'webrtc' ||
+              session.streamMode === 'both') &&
+            this.webrtcService
+          ) {
+            const webrtcSessions =
+              this.webrtcService.getAllSessionsForGame(sessionId);
+            for (const webrtcSession of webrtcSessions) {
+              if (webrtcSession.isConnected) {
+                this.webrtcService.sendAudioSamples(
+                  webrtcSession.id,
+                  audioBufferData,
+                  32040,
+                  2,
+                );
+              }
+            }
+          }
+
+          // Stream audio via WebSocket if enabled
+          if (
+            session.streamMode === 'websocket' ||
+            session.streamMode === 'both'
+          ) {
+            const audioData = {
+              data: audioBufferData.toString('base64'),
+              sampleRate: 32040,
+              channels: 2,
+              format: 'pcm_s16le',
+              timestamp: Date.now(),
+            };
+
+            if (this.audioGatewayCallback) {
+              this.emitAudio(sessionId, audioData);
+            }
+          }
+        }
+      } catch (error) {
+        this.logger.error(
+          `[Session ${sessionId}] Error in worker frame streaming:`,
+          error,
+        );
+      } finally {
+        isProcessing = false;
+      }
+    }, 1000 / 30); // 30 FPS - Better performance with multiple sessions
   }
 
   private emitAudio(sessionId: string, audioData: any): void {
@@ -394,7 +667,7 @@ export class EmulatorService {
   sendInput(sessionId: string, input: any): void {
     const session = this.sessions.get(sessionId);
     this.logger.log(
-      `[sendInput] sessionId=${sessionId}, exists=${!!session}, status=${session?.status}, hasCore=${!!session?.core}`,
+      `[sendInput] sessionId=${sessionId}, exists=${!!session}, status=${session?.status}, hasWorker=${!!session?.worker}, hasCore=${!!session?.core}`,
     );
 
     if (!session) {
@@ -412,9 +685,16 @@ export class EmulatorService {
       return;
     }
 
-    if (session.core) {
+    const { button, state } = input;
+
+    if (session.worker) {
+      // Send input to worker process
+      this.logger.log(
+        `Sending input to worker: button=${button}, state=${state}`,
+      );
+      session.worker.setInput(button, state === 'down');
+    } else if (session.core) {
       // Send input to native libretro core
-      const { button, state } = input;
       this.logger.log(
         `Sending input to core: button=${button}, state=${state}`,
       );
