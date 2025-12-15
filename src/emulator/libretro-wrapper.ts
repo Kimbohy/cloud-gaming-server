@@ -42,6 +42,10 @@ interface NativeLibretroCore {
   unloadGame(): void;
   unloadCore(): void;
   isActive(): boolean;
+  // Save state functions
+  getSerializeSize(): number;
+  serialize(): Buffer | null;
+  unserialize(data: Buffer): boolean;
 }
 
 let LibretroCoreClass: new () => NativeLibretroCore;
@@ -96,6 +100,15 @@ try {
     unloadCore(): void {}
     isActive(): boolean {
       return true;
+    }
+    getSerializeSize(): number {
+      return 0;
+    }
+    serialize(): Buffer | null {
+      return null;
+    }
+    unserialize(): boolean {
+      return false;
     }
   };
 }
@@ -171,6 +184,31 @@ export class LibretroCore {
 
   isActive(): boolean {
     return this.core.isActive();
+  }
+
+  /**
+   * Get the size of the serialized save state
+   * @returns Size in bytes, or 0 if serialization is not supported
+   */
+  getSerializeSize(): number {
+    return this.core.getSerializeSize();
+  }
+
+  /**
+   * Serialize (save) the current emulator state
+   * @returns Buffer containing the save state, or null if failed
+   */
+  serialize(): Buffer | null {
+    return this.core.serialize();
+  }
+
+  /**
+   * Unserialize (load) a previously saved state
+   * @param data Buffer containing the save state
+   * @returns true if successful, false otherwise
+   */
+  unserialize(data: Buffer): boolean {
+    return this.core.unserialize(data);
   }
 
   // Clean up everything - call this before destroying the instance

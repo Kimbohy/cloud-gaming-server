@@ -22,6 +22,11 @@ private:
     retro_unload_game_t retro_unload_game;
     retro_run_t retro_run;
     retro_get_system_av_info_t retro_get_system_av_info;
+    
+    // Save state functions
+    retro_serialize_size_t retro_serialize_size;
+    retro_serialize_t retro_serialize;
+    retro_unserialize_t retro_unserialize;
 
     std::vector<uint8_t> frame_buffer;
     std::vector<int16_t> audio_buffer;
@@ -65,6 +70,11 @@ public:
     
     unsigned GetFrameWidth() const;
     unsigned GetFrameHeight() const;
+    
+    // Save state functions
+    size_t GetSerializeSize() const;
+    bool Serialize(void* data, size_t size) const;
+    bool Unserialize(const void* data, size_t size);
     
     bool IsActive() const { return is_active.load(); }
 };

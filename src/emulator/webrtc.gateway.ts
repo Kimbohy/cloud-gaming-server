@@ -174,6 +174,61 @@ export class WebRTCGateway
     return { success: true };
   }
 
+  @SubscribeMessage('save-state')
+  async handleSaveState(
+    @MessageBody() data: { gameSessionId: string },
+    @ConnectedSocket() client: Socket,
+  ) {
+    this.logger.log(`[WebRTC] Save state requested for ${data.gameSessionId}`);
+
+    try {
+      const stateData = this.emulatorService.captureState(data.gameSessionId);
+      if (!stateData) {
+        return { success: false, error: 'Failed to capture state' };
+      }
+
+      const thumbnail = await this.emulatorService.captureThumbnail(
+        data.gameSessionId,
+      );
+
+      return {
+        success: true,
+        stateData: stateData.toString('base64'),
+        thumbnail: thumbnail?.toString('base64') ?? null,
+      };
+    } catch (error) {
+      this.logger.error(`Failed to save state:`, error);
+      return {
+        success: false,
+        error: error instanceof Error ? error.message : 'Unknown error',
+      };
+    }
+  }
+
+  @SubscribeMessage('load-state')
+  async handleLoadState(
+    @MessageBody() data: { gameSessionId: string; stateData: string },
+    @ConnectedSocket() client: Socket,
+  ) {
+    this.logger.log(`[WebRTC] Load state requested for ${data.gameSessionId}`);
+
+    try {
+      const stateBuffer = Buffer.from(data.stateData, 'base64');
+      const success = this.emulatorService.restoreState(
+        data.gameSessionId,
+        stateBuffer,
+      );
+
+      return { success };
+    } catch (error) {
+      this.logger.error(`Failed to load state:`, error);
+      return {
+        success: false,
+        error: error instanceof Error ? error.message : 'Unknown error',
+      };
+    }
+  }
+
   private handleInputFromDataChannel(
     gameSessionId: string,
     inputData: any,

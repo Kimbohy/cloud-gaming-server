@@ -14,6 +14,8 @@ model User {
   name      String
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+  
+  saveStates SaveState[]
 }
 
 model Roms {
@@ -24,6 +26,29 @@ model Roms {
   imagePath   String?
   description String?
   uploadedAt  DateTime    @default(now())
+  
+  saveStates SaveState[]
+}
+
+model SaveState {
+  id          String   @id @default(uuid())
+  userId      String
+  romId       String
+  slotNumber  Int      @default(0) // 0-9 for save slots
+  name        String?  // Optional custom name
+  stateData   Bytes    // The serialized emulator state
+  thumbnail   Bytes?   // Optional screenshot thumbnail
+  createdAt   DateTime @default(now())
+  lastUsedAt  DateTime @default(now())
+  expiresAt   DateTime // Auto-cleanup after this date if not used
+  
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  rom  Roms @relation(fields: [romId], references: [id], onDelete: Cascade)
+  
+  @@unique([userId, romId, slotNumber])
+  @@index([userId])
+  @@index([romId])
+  @@index([expiresAt])
 }
 
 enum ConsoleType {

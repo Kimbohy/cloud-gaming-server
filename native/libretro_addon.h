@@ -33,6 +33,11 @@ private:
     void UnloadCore(const Napi::CallbackInfo& info);
     Napi::Value IsActive(const Napi::CallbackInfo& info);
     
+    // Save state methods
+    Napi::Value GetSerializeSize(const Napi::CallbackInfo& info);
+    Napi::Value Serialize(const Napi::CallbackInfo& info);
+    Napi::Value Unserialize(const Napi::CallbackInfo& info);
+    
     // Static utility methods
     static Napi::Value ConvertRGBAToI420(const Napi::CallbackInfo& info);
     static Napi::Value ResampleAndEncodeADPCM(const Napi::CallbackInfo& info);

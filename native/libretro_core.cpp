@@ -116,6 +116,11 @@ bool LibretroCore::LoadCore(const char* core_path) {
     retro_unload_game = (retro_unload_game_t)dlsym(core_handle, "retro_unload_game");
     retro_run = (retro_run_t)dlsym(core_handle, "retro_run");
     retro_get_system_av_info = (retro_get_system_av_info_t)dlsym(core_handle, "retro_get_system_av_info");
+    
+    // Load save state functions
+    retro_serialize_size = (retro_serialize_size_t)dlsym(core_handle, "retro_serialize_size");
+    retro_serialize = (retro_serialize_t)dlsym(core_handle, "retro_serialize");
+    retro_unserialize = (retro_unserialize_t)dlsym(core_handle, "retro_unserialize");
 
     // Set this as the active instance BEFORE setting callbacks
     active_instance = this;
@@ -297,4 +302,31 @@ int16_t LibretroCore::InputStateCallback(unsigned port, unsigned device, unsigne
     if (id >= 16) return 0;
     
     return instance->input_states[id] ? 1 : 0;
+}
+
+// Save state functions
+size_t LibretroCore::GetSerializeSize() const {
+    if (!game_loaded || !retro_serialize_size || !is_active.load()) {
+        return 0;
+    }
+    return retro_serialize_size();
+}
+
+bool LibretroCore::Serialize(void* data, size_t size) const {
+    if (!game_loaded || !retro_serialize || !is_active.load()) {
+        return false;
+    }
+    return retro_serialize(data, size);
+}
+
+bool LibretroCore::Unserialize(const void* data, size_t size) {
+    std::lock_guard<std::mutex> lock(global_mutex);
+    
+    if (!game_loaded || !retro_unserialize || !is_active.load()) {
+        return false;
+    }
+    if (active_instance != this) {
+        return false;
+    }
+    return retro_unserialize(data, size);
 }

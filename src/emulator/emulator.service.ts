@@ -452,6 +452,92 @@ export class EmulatorService {
     return session?.streamMode ?? null;
   }
 
+  /**
+   * Capture the current emulator state (save state)
+   * @param sessionId The session ID
+   * @returns Buffer containing the save state, or null if failed
+   */
+  captureState(sessionId: string): Buffer | null {
+    const session = this.sessions.get(sessionId);
+    if (!session || !session.core || session.status !== 'running') {
+      this.logger.warn(`Cannot capture state - session ${sessionId} not valid`);
+      return null;
+    }
+
+    const size = session.core.getSerializeSize();
+    if (size === 0) {
+      this.logger.warn(`Serialization not supported for session ${sessionId}`);
+      return null;
+    }
+
+    const stateData = session.core.serialize();
+    if (stateData) {
+      this.logger.log(
+        `Captured state for session ${sessionId}: ${stateData.length} bytes`,
+      );
+    }
+    return stateData;
+  }
+
+  /**
+   * Restore an emulator state (load state)
+   * @param sessionId The session ID
+   * @param stateData Buffer containing the save state
+   * @returns true if successful
+   */
+  restoreState(sessionId: string, stateData: Buffer): boolean {
+    const session = this.sessions.get(sessionId);
+    if (!session || !session.core || session.status !== 'running') {
+      this.logger.warn(`Cannot restore state - session ${sessionId} not valid`);
+      return false;
+    }
+
+    const result = session.core.unserialize(stateData);
+    if (result) {
+      this.logger.log(
+        `Restored state for session ${sessionId}: ${stateData.length} bytes`,
+      );
+    } else {
+      this.logger.error(`Failed to restore state for session ${sessionId}`);
+    }
+    return result;
+  }
+
+  /**
+   * Capture a thumbnail of the current frame
+   * @param sessionId The session ID
+   * @returns PNG buffer of the thumbnail, or null if failed
+   */
+  async captureThumbnail(sessionId: string): Promise<Buffer | null> {
+    const session = this.sessions.get(sessionId);
+    if (!session || !session.core || session.status !== 'running') {
+      return null;
+    }
+
+    const frameBuffer = session.core.getFrameBuffer();
+    if (!frameBuffer || frameBuffer.length === 0) {
+      return null;
+    }
+
+    const width = session.core.getFrameWidth();
+    const height = session.core.getFrameHeight();
+
+    try {
+      // Convert RGBA frame to PNG thumbnail (scaled down)
+      const thumbnail = await sharp(frameBuffer, {
+        raw: { width, height, channels: 4 },
+      })
+        .resize(160, 144, { fit: 'inside' }) // Small thumbnail
+        .png({ quality: 80 })
+        .toBuffer();
+
+      return thumbnail;
+    } catch (error) {
+      this.logger.error('Failed to create thumbnail', error);
+      return null;
+    }
+  }
+
   private generateSessionId(): string {
     return `session_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
   }

@@ -38,6 +38,9 @@ Napi::Object LibretroAddon::Init(Napi::Env env, Napi::Object exports) {
         InstanceMethod("unloadGame", &LibretroAddon::UnloadGame),
         InstanceMethod("unloadCore", &LibretroAddon::UnloadCore),
         InstanceMethod("isActive", &LibretroAddon::IsActive),
+        InstanceMethod("getSerializeSize", &LibretroAddon::GetSerializeSize),
+        InstanceMethod("serialize", &LibretroAddon::Serialize),
+        InstanceMethod("unserialize", &LibretroAddon::Unserialize),
         StaticMethod("convertRGBAToI420", &LibretroAddon::ConvertRGBAToI420),
         StaticMethod("resampleAndEncodeADPCM", &LibretroAddon::ResampleAndEncodeADPCM),
     });
@@ -362,6 +365,48 @@ Napi::Value LibretroAddon::ResampleAndEncodeADPCM(const Napi::CallbackInfo& info
     return Napi::Buffer<uint8_t>::New(env, output, outIdx, [](Napi::Env, uint8_t* data) {
         delete[] data;
     });
+}
+
+Napi::Value LibretroAddon::GetSerializeSize(const Napi::CallbackInfo& info) {
+    Napi::Env env = info.Env();
+    size_t size = core.GetSerializeSize();
+    return Napi::Number::New(env, static_cast<double>(size));
+}
+
+Napi::Value LibretroAddon::Serialize(const Napi::CallbackInfo& info) {
+    Napi::Env env = info.Env();
+    
+    size_t size = core.GetSerializeSize();
+    if (size == 0) {
+        return env.Null();
+    }
+    
+    // Allocate buffer for save state
+    uint8_t* data = new uint8_t[size];
+    
+    if (!core.Serialize(data, size)) {
+        delete[] data;
+        return env.Null();
+    }
+    
+    // Return as Buffer (with destructor to free memory)
+    return Napi::Buffer<uint8_t>::New(env, data, size, [](Napi::Env, uint8_t* d) {
+        delete[] d;
+    });
+}
+
+Napi::Value LibretroAddon::Unserialize(const Napi::CallbackInfo& info) {
+    Napi::Env env = info.Env();
+    
+    if (info.Length() < 1 || !info[0].IsBuffer()) {
+        Napi::TypeError::New(env, "Buffer expected").ThrowAsJavaScriptException();
+        return Napi::Boolean::New(env, false);
+    }
+    
+    auto buffer = info[0].As<Napi::Buffer<uint8_t>>();
+    bool result = core.Unserialize(buffer.Data(), buffer.Length());
+    
+    return Napi::Boolean::New(env, result);
 }
 
 Napi::Object InitAll(Napi::Env env, Napi::Object exports) {
