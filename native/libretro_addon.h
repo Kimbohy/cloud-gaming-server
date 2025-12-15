@@ -2,6 +2,7 @@
 #define LIBRETRO_ADDON_H
 
 #include <napi.h>
+#include <vector>
 #include "libretro_core.h"
 
 class LibretroAddon : public Napi::ObjectWrap<LibretroAddon> {
@@ -13,6 +14,11 @@ public:
 private:
     static Napi::FunctionReference constructor;
     LibretroCore core;
+    
+    // Persistent I420 buffer to avoid allocations every frame
+    static std::vector<uint8_t> i420Buffer;
+    static int i420BufferWidth;
+    static int i420BufferHeight;
 
     Napi::Value LoadCore(const Napi::CallbackInfo& info);
     Napi::Value LoadGame(const Napi::CallbackInfo& info);
@@ -27,8 +33,13 @@ private:
     void UnloadCore(const Napi::CallbackInfo& info);
     Napi::Value IsActive(const Napi::CallbackInfo& info);
     
-    // Static utility method for color conversion
+    // Static utility methods
     static Napi::Value ConvertRGBAToI420(const Napi::CallbackInfo& info);
+    static Napi::Value ResampleAndEncodeADPCM(const Napi::CallbackInfo& info);
+    
+    // Audio processing helpers
+    static const int indexTable[16];
+    static const int stepTable[89];
 };
 
 #endif // LIBRETRO_ADDON_H

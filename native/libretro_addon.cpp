@@ -1,6 +1,28 @@
 #include "libretro_addon.h"
+#include <cmath>
+#include <algorithm>
 
 Napi::FunctionReference LibretroAddon::constructor;
+
+// Static buffer for I420 conversion to avoid allocations per frame
+std::vector<uint8_t> LibretroAddon::i420Buffer;
+int LibretroAddon::i420BufferWidth = 0;
+int LibretroAddon::i420BufferHeight = 0;
+
+// IMA ADPCM Tables (static)
+const int LibretroAddon::indexTable[16] = {
+    -1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8
+};
+
+const int LibretroAddon::stepTable[89] = {
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
+    50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230,
+    253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963,
+    1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024,
+    3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493,
+    10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086,
+    29794, 32767
+};
 
 Napi::Object LibretroAddon::Init(Napi::Env env, Napi::Object exports) {
     Napi::Function func = DefineClass(env, "LibretroCore", {
@@ -17,6 +39,7 @@ Napi::Object LibretroAddon::Init(Napi::Env env, Napi::Object exports) {
         InstanceMethod("unloadCore", &LibretroAddon::UnloadCore),
         InstanceMethod("isActive", &LibretroAddon::IsActive),
         StaticMethod("convertRGBAToI420", &LibretroAddon::ConvertRGBAToI420),
+        StaticMethod("resampleAndEncodeADPCM", &LibretroAddon::ResampleAndEncodeADPCM),
     });
 
     constructor = Napi::Persistent(func);
@@ -158,12 +181,16 @@ Napi::Value LibretroAddon::ConvertRGBAToI420(const Napi::CallbackInfo& info) {
     int uvSize = (width / 2) * (height / 2);
     size_t i420Size = ySize + uvSize * 2;
     
-    // Allocate new buffer for I420
-    uint8_t* i420 = new uint8_t[i420Size];
+    // Reuse static buffer if dimensions match, otherwise reallocate
+    if (width != i420BufferWidth || height != i420BufferHeight || i420Buffer.size() != i420Size) {
+        i420Buffer.resize(i420Size);
+        i420BufferWidth = width;
+        i420BufferHeight = height;
+    }
     
-    uint8_t* yPlane = i420;
-    uint8_t* uPlane = i420 + ySize;
-    uint8_t* vPlane = i420 + ySize + uvSize;
+    uint8_t* yPlane = i420Buffer.data();
+    uint8_t* uPlane = i420Buffer.data() + ySize;
+    uint8_t* vPlane = i420Buffer.data() + ySize + uvSize;
     
     // Conversion loop (optimized)
     for (int y = 0; y < height; y++) {
@@ -187,8 +214,152 @@ Napi::Value LibretroAddon::ConvertRGBAToI420(const Napi::CallbackInfo& info) {
         }
     }
     
-    // Create Napi::Buffer with finalizer to delete memory
-    return Napi::Buffer<uint8_t>::New(env, i420, i420Size, [](Napi::Env, uint8_t* data) {
+    // Return a copy from the static buffer (required for Napi buffer safety)
+    return Napi::Buffer<uint8_t>::Copy(env, i420Buffer.data(), i420Size);
+}
+
+Napi::Value LibretroAddon::ResampleAndEncodeADPCM(const Napi::CallbackInfo& info) {
+    Napi::Env env = info.Env();
+    
+    // Args: Buffer (Int16 PCM), fromSampleRate, toSampleRate, channels
+    if (info.Length() < 4 || !info[0].IsBuffer() || !info[1].IsNumber() || 
+        !info[2].IsNumber() || !info[3].IsNumber()) {
+        Napi::TypeError::New(env, "Buffer, fromRate, toRate, channels expected").ThrowAsJavaScriptException();
+        return env.Null();
+    }
+    
+    Napi::Buffer<int16_t> inputBuffer = info[0].As<Napi::Buffer<int16_t>>();
+    int fromRate = info[1].As<Napi::Number>().Int32Value();
+    int toRate = info[2].As<Napi::Number>().Int32Value();
+    int channels = info[3].As<Napi::Number>().Int32Value();
+    
+    int16_t* input = inputBuffer.Data();
+    size_t inputLen = inputBuffer.Length();
+    
+    if (inputLen == 0 || channels < 1 || channels > 2) {
+        return env.Null();
+    }
+    
+    // Step 1: Resample using linear interpolation
+    double ratio = static_cast<double>(fromRate) / toRate;
+    size_t inputFrames = inputLen / channels;
+    size_t outputFrames = static_cast<size_t>(inputFrames / ratio);
+    
+    if (outputFrames == 0) {
+        return env.Null();
+    }
+    
+    std::vector<int16_t> resampled(outputFrames * channels);
+    
+    for (size_t i = 0; i < outputFrames; i++) {
+        double srcIndex = i * ratio;
+        size_t srcFloor = static_cast<size_t>(srcIndex);
+        size_t srcCeil = std::min(srcFloor + 1, inputFrames - 1);
+        double fraction = srcIndex - srcFloor;
+        
+        for (int ch = 0; ch < channels; ch++) {
+            int16_t sample1 = input[srcFloor * channels + ch];
+            int16_t sample2 = input[srcCeil * channels + ch];
+            resampled[i * channels + ch] = static_cast<int16_t>(
+                sample1 + (sample2 - sample1) * fraction
+            );
+        }
+    }
+    
+    // Step 2: Encode ADPCM
+    // Header: 4 bytes per channel (predicted sample + index + reserved)
+    size_t headerSize = channels * 4;
+    size_t dataSize = (resampled.size() + 1) / 2; // 4 bits per sample
+    size_t totalSize = headerSize + dataSize;
+    
+    uint8_t* output = new uint8_t[totalSize];
+    memset(output, 0, totalSize);
+    
+    int predictedSample[2] = {0, 0};
+    int index[2] = {0, 0};
+    
+    size_t outIdx = 0;
+    
+    // Write header for each channel
+    for (int ch = 0; ch < channels; ch++) {
+        if (resampled.size() > static_cast<size_t>(ch)) {
+            predictedSample[ch] = resampled[ch];
+        }
+        index[ch] = 0;
+        
+        // Write predicted sample (2 bytes LE)
+        output[outIdx++] = predictedSample[ch] & 0xFF;
+        output[outIdx++] = (predictedSample[ch] >> 8) & 0xFF;
+        // Write index (1 byte)
+        output[outIdx++] = index[ch];
+        // Reserved (1 byte)
+        output[outIdx++] = 0;
+    }
+    
+    // Encode samples
+    uint8_t currentByte = 0;
+    int bitPos = 0;
+    
+    for (size_t i = 0; i < resampled.size(); i++) {
+        int ch = i % channels;
+        int16_t sample = resampled[i];
+        
+        int step = stepTable[index[ch]];
+        int diff = sample - predictedSample[ch];
+        int sign = 0;
+        
+        if (diff < 0) {
+            sign = 8;
+            diff = -diff;
+        }
+        
+        int delta = sign;
+        int vpdiff = step >> 3;
+        
+        if (diff >= step) {
+            delta |= 4;
+            diff -= step;
+            vpdiff += step;
+        }
+        if (diff >= (step >> 1)) {
+            delta |= 2;
+            diff -= step >> 1;
+            vpdiff += step >> 1;
+        }
+        if (diff >= (step >> 2)) {
+            delta |= 1;
+            vpdiff += step >> 2;
+        }
+        
+        if ((delta & 8) != 0) predictedSample[ch] -= vpdiff;
+        else predictedSample[ch] += vpdiff;
+        
+        // Clamp
+        if (predictedSample[ch] > 32767) predictedSample[ch] = 32767;
+        else if (predictedSample[ch] < -32768) predictedSample[ch] = -32768;
+        
+        // Update index
+        index[ch] += indexTable[delta & 0x0F];
+        if (index[ch] < 0) index[ch] = 0;
+        else if (index[ch] > 88) index[ch] = 88;
+        
+        // Pack nibble
+        if (bitPos == 0) {
+            currentByte = delta & 0x0F;
+            bitPos = 4;
+        } else {
+            currentByte |= (delta & 0x0F) << 4;
+            output[outIdx++] = currentByte;
+            bitPos = 0;
+        }
+    }
+    
+    // Flush remaining nibble
+    if (bitPos == 4) {
+        output[outIdx++] = currentByte;
+    }
+    
+    return Napi::Buffer<uint8_t>::New(env, output, outIdx, [](Napi::Env, uint8_t* data) {
         delete[] data;
     });
 }
