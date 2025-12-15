@@ -2,6 +2,7 @@
 #define LIBRETRO_ADDON_H
 
 #include <napi.h>
+#include <vector>
 #include "libretro_core.h"
 
 class LibretroAddon : public Napi::ObjectWrap<LibretroAddon> {
@@ -13,6 +14,11 @@ public:
 private:
     static Napi::FunctionReference constructor;
     LibretroCore core;
+    
+    // Persistent I420 buffer to avoid allocations every frame
+    static std::vector<uint8_t> i420Buffer;
+    static int i420BufferWidth;
+    static int i420BufferHeight;
 
     Napi::Value LoadCore(const Napi::CallbackInfo& info);
     Napi::Value LoadGame(const Napi::CallbackInfo& info);

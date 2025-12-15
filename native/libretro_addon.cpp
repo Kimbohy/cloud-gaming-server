@@ -4,6 +4,11 @@
 
 Napi::FunctionReference LibretroAddon::constructor;
 
+// Static buffer for I420 conversion to avoid allocations per frame
+std::vector<uint8_t> LibretroAddon::i420Buffer;
+int LibretroAddon::i420BufferWidth = 0;
+int LibretroAddon::i420BufferHeight = 0;
+
 // IMA ADPCM Tables (static)
 const int LibretroAddon::indexTable[16] = {
     -1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8
@@ -176,12 +181,16 @@ Napi::Value LibretroAddon::ConvertRGBAToI420(const Napi::CallbackInfo& info) {
     int uvSize = (width / 2) * (height / 2);
     size_t i420Size = ySize + uvSize * 2;
     
-    // Allocate new buffer for I420
-    uint8_t* i420 = new uint8_t[i420Size];
+    // Reuse static buffer if dimensions match, otherwise reallocate
+    if (width != i420BufferWidth || height != i420BufferHeight || i420Buffer.size() != i420Size) {
+        i420Buffer.resize(i420Size);
+        i420BufferWidth = width;
+        i420BufferHeight = height;
+    }
     
-    uint8_t* yPlane = i420;
-    uint8_t* uPlane = i420 + ySize;
-    uint8_t* vPlane = i420 + ySize + uvSize;
+    uint8_t* yPlane = i420Buffer.data();
+    uint8_t* uPlane = i420Buffer.data() + ySize;
+    uint8_t* vPlane = i420Buffer.data() + ySize + uvSize;
     
     // Conversion loop (optimized)
     for (int y = 0; y < height; y++) {
@@ -205,10 +214,8 @@ Napi::Value LibretroAddon::ConvertRGBAToI420(const Napi::CallbackInfo& info) {
         }
     }
     
-    // Create Napi::Buffer with finalizer to delete memory
-    return Napi::Buffer<uint8_t>::New(env, i420, i420Size, [](Napi::Env, uint8_t* data) {
-        delete[] data;
-    });
+    // Return a copy from the static buffer (required for Napi buffer safety)
+    return Napi::Buffer<uint8_t>::Copy(env, i420Buffer.data(), i420Size);
 }
 
 Napi::Value LibretroAddon::ResampleAndEncodeADPCM(const Napi::CallbackInfo& info) {
