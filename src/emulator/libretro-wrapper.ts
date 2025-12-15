@@ -193,4 +193,30 @@ export class LibretroCore {
     }
     throw new Error('Native convertRGBAToI420 not available');
   }
+
+  /**
+   * Resample audio and encode to ADPCM using native C++ implementation
+   * This is much faster than doing it in JavaScript and reduces GC pressure
+   * @param samples Int16 PCM buffer (interleaved stereo)
+   * @param fromRate Source sample rate (e.g., 32040 for mGBA)
+   * @param toRate Target sample rate (e.g., 48000 for WebRTC)
+   * @param channels Number of channels (1 or 2)
+   * @returns ADPCM encoded buffer with header
+   */
+  static resampleAndEncodeADPCM(
+    samples: Buffer,
+    fromRate: number,
+    toRate: number,
+    channels: number,
+  ): Buffer | null {
+    if ((LibretroCoreClass as any).resampleAndEncodeADPCM) {
+      return (LibretroCoreClass as any).resampleAndEncodeADPCM(
+        samples,
+        fromRate,
+        toRate,
+        channels,
+      );
+    }
+    return null; // Fallback to JS implementation if native not available
+  }
 }

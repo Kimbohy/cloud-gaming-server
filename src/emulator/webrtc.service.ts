@@ -480,6 +480,7 @@ export class WebRTCService {
 
   /**
    * Send audio samples through WebRTC with low latency optimization
+   * Uses native C++ resampling and ADPCM encoding for maximum performance
    * @param sessionId WebRTC session ID
    * @param audioData PCM audio samples (Int16)
    * @param sampleRate Sample rate (e.g., 32040)
@@ -500,51 +501,24 @@ export class WebRTCService {
     }
 
     try {
-      // Convert Buffer to Int16Array properly
-      const int16Array = new Int16Array(audioData.length / 2);
-      for (let i = 0; i < int16Array.length; i++) {
-        int16Array[i] = audioData.readInt16LE(i * 2);
-      }
-
-      // Calculate number of samples per channel
-      const samplesPerChannel = Math.floor(int16Array.length / channels);
-
-      if (samplesPerChannel === 0) return;
-
-      // Resample from 32040 Hz to 48000 Hz for WebRTC compatibility
-      const targetSampleRate = 48000;
-      const resampledData = this.resampleAudio(
-        int16Array,
-        sampleRate,
-        targetSampleRate,
-        channels,
-      );
-
-      const resampledSamplesPerChannel = Math.floor(
-        resampledData.length / channels,
-      );
-
-      // Method 1: Send via RTCAudioSource (WebRTC track) - for browsers that support it
-      try {
-        const audioFrame = {
-          samples: resampledData,
-          sampleRate: targetSampleRate,
-          bitsPerSample: 16,
-          channelCount: channels,
-          numberOfFrames: resampledSamplesPerChannel,
-        };
-        session.audioSource.onData(audioFrame);
-      } catch {
-        // Track method failed silently
-      }
-
-      // Method 2: Send via DataChannel - primary method for reliability
+      // Send via DataChannel with native C++ ADPCM encoding
       if (
         session.audioDataChannel &&
         session.audioDataChannel.readyState === 'open'
       ) {
-        // Use ADPCM compression
-        const adpcmData = this.encodeADPCM(resampledData);
+        const targetSampleRate = 48000;
+
+        // Use native C++ for resampling + ADPCM encoding (much faster)
+        const adpcmData = LibretroCore.resampleAndEncodeADPCM(
+          audioData,
+          sampleRate,
+          targetSampleRate,
+          channels,
+        );
+
+        if (!adpcmData) {
+          return; // Native method not available or failed
+        }
 
         // Send audio data as binary with metadata header (16 bytes)
         // Format: [SampleRate(4)][Channels(4)][Format(4)][Length(4)]
