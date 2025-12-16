@@ -604,7 +604,6 @@ export class EmulatorService {
     const session = this.sessions.get(sessionId);
     if (!session) return;
 
-    // Generate mock frames at 60fps (fallback mode)
     let frameCount = 0;
     session.frameInterval = setInterval(() => {
       if (session.status === 'running') {
@@ -614,8 +613,6 @@ export class EmulatorService {
   }
 
   private generateMockFrame(frameCount: number): any {
-    // Generate a mock frame (240x160 for GBA)
-    // In production: this would be actual RGBA pixel data from libretro
     return {
       width: 240,
       height: 160,
@@ -631,7 +628,6 @@ export class EmulatorService {
     }
 
     if (session.core) {
-      // Get real frame from native core
       const frameBuffer = session.core.getFrameBuffer();
       if (!frameBuffer) {
         this.logger.warn(`No frame buffer available for session ${sessionId}`);
@@ -641,12 +637,7 @@ export class EmulatorService {
       const width = session.core.getFrameWidth();
       const height = session.core.getFrameHeight();
 
-      // console.log(
-      //   `[Frame encoding] width=${width}, height=${height}, bufferSize=${frameBuffer.length}, expected=${width * height * 4}`,
-      // );
-
       try {
-        // Encode RGBA buffer as PNG for efficient transmission
         const png = await sharp(frameBuffer, {
           raw: {
             width,

@@ -45,8 +45,6 @@ export class AuthController {
   @UseGuards(JwtAuthGuard)
   @HttpCode(HttpStatus.OK)
   async logout() {
-    // For JWT, logout is handled client-side by removing the token
-    // In a more complex implementation, you could blacklist the token
     return { message: 'Logged out successfully' };
   }
 }
