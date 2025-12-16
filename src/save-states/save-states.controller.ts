@@ -44,7 +44,7 @@ export class SaveStatesController {
     if (!body.userId) {
       throw new BadRequestException('userId is required');
     }
-    
+
     const stateData = Buffer.from(body.stateData, 'base64');
     const thumbnail = body.thumbnail
       ? Buffer.from(body.thumbnail, 'base64')
@@ -85,7 +85,7 @@ export class SaveStatesController {
       res.status(HttpStatus.BAD_REQUEST).send('userId is required');
       return;
     }
-    
+
     const stateData = await this.saveStatesService.loadState(
       userId,
       romId,
@@ -110,7 +110,7 @@ export class SaveStatesController {
       res.status(HttpStatus.BAD_REQUEST).send('userId is required');
       return;
     }
-    
+
     const stateData = await this.saveStatesService.getStateById(id, userId);
 
     res.setHeader('Content-Type', 'application/octet-stream');
@@ -131,7 +131,7 @@ export class SaveStatesController {
       res.status(HttpStatus.BAD_REQUEST).send('userId is required');
       return;
     }
-    
+
     const thumbnail = await this.saveStatesService.getThumbnail(id, userId);
 
     if (!thumbnail) {

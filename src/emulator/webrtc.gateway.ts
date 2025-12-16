@@ -185,10 +185,14 @@ export class WebRTCGateway
     try {
       this.logger.log(`[WebRTC] Calling emulatorService.captureState...`);
       const stateData = this.emulatorService.captureState(data.gameSessionId);
-      this.logger.log(`[WebRTC] captureState result: ${stateData ? stateData.length + ' bytes' : 'null'}`);
-      
+      this.logger.log(
+        `[WebRTC] captureState result: ${stateData ? stateData.length + ' bytes' : 'null'}`,
+      );
+
       if (!stateData) {
-        this.logger.error(`[WebRTC] Failed to capture state for ${data.gameSessionId}`);
+        this.logger.error(
+          `[WebRTC] Failed to capture state for ${data.gameSessionId}`,
+        );
         return { success: false, error: 'Failed to capture state' };
       }
 

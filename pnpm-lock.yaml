@@ -50,6 +50,9 @@ importers:
       bindings:
         specifier: ^1.5.0
         version: 1.5.0
+      body-parser:
+        specifier: ^2.2.1
+        version: 2.2.1
       class-transformer:
         specifier: ^0.5.1
         version: 0.5.1

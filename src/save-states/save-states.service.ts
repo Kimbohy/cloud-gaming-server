@@ -39,11 +39,21 @@ export class SaveStatesService {
     const expiresAt = new Date();
     expiresAt.setDate(expiresAt.getDate() + DEFAULT_EXPIRY_DAYS);
 
+    // Ensure ROM exists to avoid FK violation. If missing, create a placeholder entry.
+    await this.prisma.roms.upsert({
+      where: { id: dto.romId },
+      create: {
+        id: dto.romId,
+        name: dto.romId,
+        console: 'GBA',
+        filePath: dto.romId,
+      },
+      update: {},
+    });
+
     // Convert Buffer to Uint8Array for Prisma
     const stateData = new Uint8Array(dto.stateData);
-    const thumbnail = dto.thumbnail
-      ? new Uint8Array(dto.thumbnail)
-      : undefined;
+    const thumbnail = dto.thumbnail ? new Uint8Array(dto.thumbnail) : undefined;
 
     const saveState = await this.prisma.saveState.upsert({
       where: {
@@ -158,7 +168,10 @@ export class SaveStatesService {
   /**
    * List all save states for a user
    */
-  async listStates(userId: string, romId?: string): Promise<SaveStateMetadata[]> {
+  async listStates(
+    userId: string,
+    romId?: string,
+  ): Promise<SaveStateMetadata[]> {
     const saveStates = await this.prisma.saveState.findMany({
       where: {
         userId,
