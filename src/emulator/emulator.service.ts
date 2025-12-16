@@ -458,13 +458,25 @@ export class EmulatorService {
    * @returns Buffer containing the save state, or null if failed
    */
   captureState(sessionId: string): Buffer | null {
+    this.logger.log(`[captureState] Called for session ${sessionId}`);
     const session = this.sessions.get(sessionId);
-    if (!session || !session.core || session.status !== 'running') {
-      this.logger.warn(`Cannot capture state - session ${sessionId} not valid`);
+    
+    if (!session) {
+      this.logger.error(`[captureState] Session ${sessionId} not found`);
+      this.logger.log(`[captureState] Available sessions: ${Array.from(this.sessions.keys()).join(', ')}`);
+      return null;
+    }
+    
+    this.logger.log(`[captureState] Session status: ${session.status}, has core: ${!!session.core}`);
+    
+    if (!session.core || session.status !== 'running') {
+      this.logger.warn(`Cannot capture state - session ${sessionId} not valid (status: ${session.status})`);
       return null;
     }
 
     const size = session.core.getSerializeSize();
+    this.logger.log(`[captureState] Serialize size: ${size}`);
+    
     if (size === 0) {
       this.logger.warn(`Serialization not supported for session ${sessionId}`);
       return null;

@@ -8,15 +8,14 @@ import {
   Body,
   Query,
   Res,
-  UseGuards,
-  Request,
   HttpStatus,
+  BadRequestException,
 } from '@nestjs/common';
 import type { Response } from 'express';
 import { SaveStatesService, SaveStateMetadata } from './save-states.service';
-import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 
 interface SaveStateBody {
+  userId: string; // Now required in body
   romId: string;
   slotNumber: number;
   name?: string;
@@ -28,8 +27,12 @@ interface RenameBody {
   name: string;
 }
 
+interface ListQuery {
+  userId: string; // Required
+  romId?: string;
+}
+
 @Controller('save-states')
-@UseGuards(JwtAuthGuard)
 export class SaveStatesController {
   constructor(private readonly saveStatesService: SaveStatesService) {}
 
@@ -37,17 +40,18 @@ export class SaveStatesController {
    * Create or update a save state
    */
   @Post()
-  async save(
-    @Request() req: { user: { id: string } },
-    @Body() body: SaveStateBody,
-  ): Promise<SaveStateMetadata> {
+  async save(@Body() body: SaveStateBody): Promise<SaveStateMetadata> {
+    if (!body.userId) {
+      throw new BadRequestException('userId is required');
+    }
+    
     const stateData = Buffer.from(body.stateData, 'base64');
     const thumbnail = body.thumbnail
       ? Buffer.from(body.thumbnail, 'base64')
       : undefined;
 
     return this.saveStatesService.saveState({
-      userId: req.user.id,
+      userId: body.userId,
       romId: body.romId,
       slotNumber: body.slotNumber,
       name: body.name,
@@ -57,14 +61,14 @@ export class SaveStatesController {
   }
 
   /**
-   * List all save states for the current user
+   * List all save states for a user
    */
   @Get()
-  async list(
-    @Request() req: { user: { id: string } },
-    @Query('romId') romId?: string,
-  ): Promise<SaveStateMetadata[]> {
-    return this.saveStatesService.listStates(req.user.id, romId);
+  async list(@Query() query: ListQuery): Promise<SaveStateMetadata[]> {
+    if (!query.userId) {
+      throw new BadRequestException('userId is required');
+    }
+    return this.saveStatesService.listStates(query.userId, query.romId);
   }
 
   /**
@@ -72,13 +76,18 @@ export class SaveStatesController {
    */
   @Get(':romId/slot/:slotNumber')
   async loadBySlot(
-    @Request() req: { user: { id: string } },
+    @Query('userId') userId: string,
     @Param('romId') romId: string,
     @Param('slotNumber') slotNumber: string,
     @Res() res: Response,
   ): Promise<void> {
+    if (!userId) {
+      res.status(HttpStatus.BAD_REQUEST).send('userId is required');
+      return;
+    }
+    
     const stateData = await this.saveStatesService.loadState(
-      req.user.id,
+      userId,
       romId,
       parseInt(slotNumber, 10),
     );
@@ -93,14 +102,16 @@ export class SaveStatesController {
    */
   @Get(':id/data')
   async loadById(
-    @Request() req: { user: { id: string } },
+    @Query('userId') userId: string,
     @Param('id') id: string,
     @Res() res: Response,
   ): Promise<void> {
-    const stateData = await this.saveStatesService.getStateById(
-      id,
-      req.user.id,
-    );
+    if (!userId) {
+      res.status(HttpStatus.BAD_REQUEST).send('userId is required');
+      return;
+    }
+    
+    const stateData = await this.saveStatesService.getStateById(id, userId);
 
     res.setHeader('Content-Type', 'application/octet-stream');
     res.setHeader('Content-Length', stateData.byteLength);
@@ -112,14 +123,16 @@ export class SaveStatesController {
    */
   @Get(':id/thumbnail')
   async getThumbnail(
-    @Request() req: { user: { id: string } },
+    @Query('userId') userId: string,
     @Param('id') id: string,
     @Res() res: Response,
   ): Promise<void> {
-    const thumbnail = await this.saveStatesService.getThumbnail(
-      id,
-      req.user.id,
-    );
+    if (!userId) {
+      res.status(HttpStatus.BAD_REQUEST).send('userId is required');
+      return;
+    }
+    
+    const thumbnail = await this.saveStatesService.getThumbnail(id, userId);
 
     if (!thumbnail) {
       res.status(HttpStatus.NOT_FOUND).send();
@@ -136,11 +149,13 @@ export class SaveStatesController {
    */
   @Patch(':id')
   async rename(
-    @Request() req: { user: { id: string } },
     @Param('id') id: string,
-    @Body() body: RenameBody,
+    @Body() body: RenameBody & { userId: string },
   ): Promise<{ success: boolean }> {
-    await this.saveStatesService.renameState(id, req.user.id, body.name);
+    if (!body.userId) {
+      throw new BadRequestException('userId is required');
+    }
+    await this.saveStatesService.renameState(id, body.userId, body.name);
     return { success: true };
   }
 
@@ -149,10 +164,13 @@ export class SaveStatesController {
    */
   @Delete(':id')
   async deleteById(
-    @Request() req: { user: { id: string } },
+    @Query('userId') userId: string,
     @Param('id') id: string,
   ): Promise<{ success: boolean }> {
-    await this.saveStatesService.deleteState(id, req.user.id);
+    if (!userId) {
+      throw new BadRequestException('userId is required');
+    }
+    await this.saveStatesService.deleteState(id, userId);
     return { success: true };
   }
 
@@ -161,12 +179,15 @@ export class SaveStatesController {
    */
   @Delete(':romId/slot/:slotNumber')
   async deleteBySlot(
-    @Request() req: { user: { id: string } },
+    @Query('userId') userId: string,
     @Param('romId') romId: string,
     @Param('slotNumber') slotNumber: string,
   ): Promise<{ success: boolean }> {
+    if (!userId) {
+      throw new BadRequestException('userId is required');
+    }
     await this.saveStatesService.deleteStateBySlot(
-      req.user.id,
+      userId,
       romId,
       parseInt(slotNumber, 10),
     );
