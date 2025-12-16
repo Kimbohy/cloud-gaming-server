@@ -27,6 +27,9 @@ class LibretroWorker {
   private corePath: string = '';
   private romPath: string = '';
   private isRunning: boolean = false;
+  private emulationLoop: NodeJS.Timeout | null = null;
+  private lastFrameData: any = null;
+  private frameCounter: number = 0;
 
   constructor() {
     // Listen for messages from parent process
@@ -93,6 +96,9 @@ class LibretroWorker {
     this.isRunning = true;
     console.log(`[Worker ${process.pid}] Initialized successfully`);
 
+    // Start continuous emulation at 60 FPS
+    this.startEmulationLoop();
+
     this.sendMessage({
       type: 'ready',
       data: {
@@ -102,47 +108,73 @@ class LibretroWorker {
     });
   }
 
+  private startEmulationLoop() {
+    // Run emulation at 60 FPS continuously
+    this.emulationLoop = setInterval(() => {
+      if (!this.core || !this.isRunning) {
+        return;
+      }
+
+      try {
+        // Always run frame to keep emulation speed correct
+        this.core.runFrame();
+        this.frameCounter++;
+
+        // Get frame data
+        const frameBuffer = this.core.getFrameBuffer();
+        const width = this.core.getFrameWidth();
+        const height = this.core.getFrameHeight();
+        const audioBuffer = this.core.getAudioBuffer();
+
+        // Cache the latest frame data (no conversion yet to save CPU)
+        this.lastFrameData = {
+          frameBuffer,
+          audioBuffer,
+          width,
+          height,
+        };
+
+        // Clear audio buffer after caching
+        this.core.clearAudioBuffer();
+      } catch (error) {
+        console.error(
+          `[Worker ${process.pid}] Error in emulation loop:`,
+          error,
+        );
+      }
+    }, 1000 / 60); // 60 FPS for correct game speed
+  }
+
   private async runFrame() {
-    if (!this.core || !this.isRunning) {
+    // When parent requests a frame, send the last cached frame
+    if (!this.lastFrameData) {
       return;
     }
 
     try {
-      this.core.runFrame();
+      const { frameBuffer, audioBuffer, width, height } = this.lastFrameData;
 
-      // Get frame data
-      const frameBuffer = this.core.getFrameBuffer();
-      const width = this.core.getFrameWidth();
-      const height = this.core.getFrameHeight();
-
-      // Get audio data
-      const audioBuffer = this.core.getAudioBuffer();
-
-      // Convert Buffers to arrays for IPC serialization
-      // Buffers cannot be directly serialized via process.send()
-      // Only convert if we have data to avoid unnecessary allocations
-      const frameArray =
-        frameBuffer && frameBuffer.length > 0 ? Array.from(frameBuffer) : null;
-      const audioArray =
-        audioBuffer && audioBuffer.length > 0 ? Array.from(audioBuffer) : null;
-
-      // Send frame back to parent only if we have data
-      if (frameArray || audioArray) {
+      // Only convert to arrays when sending (expensive operation)
+      // Only send every other frame (30 FPS for network)
+      if (this.frameCounter % 2 === 0) {
         this.sendMessage({
           type: 'frame',
           data: {
-            frame: frameArray,
+            frame:
+              frameBuffer && frameBuffer.length > 0
+                ? Array.from(frameBuffer)
+                : null,
             width,
             height,
-            audio: audioArray,
+            audio:
+              audioBuffer && audioBuffer.length > 0
+                ? Array.from(audioBuffer)
+                : null,
           },
         });
       }
-
-      // Clear audio buffer
-      this.core.clearAudioBuffer();
     } catch (error) {
-      console.error(`[Worker ${process.pid}] Error in runFrame:`, error);
+      console.error(`[Worker ${process.pid}] Error sending frame:`, error);
     }
   }
 
@@ -158,6 +190,12 @@ class LibretroWorker {
   private async stop() {
     console.log(`[Worker ${process.pid}] Stopping...`);
     this.isRunning = false;
+
+    // Stop emulation loop
+    if (this.emulationLoop) {
+      clearInterval(this.emulationLoop);
+      this.emulationLoop = null;
+    }
 
     if (this.core) {
       this.core.cleanup();

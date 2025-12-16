@@ -31,6 +31,7 @@ export class LibretroWorkerManager {
   private readyCallback: (() => void) | null = null;
   private errorCallback: ((error: any) => void) | null = null;
   private sessionId: string;
+  private pendingFrameResolve: ((frame: any) => void) | null = null;
 
   constructor(sessionId: string) {
     this.sessionId = sessionId;
@@ -127,13 +128,25 @@ export class LibretroWorkerManager {
         break;
 
       case 'frame':
+        // Convert arrays back to Buffers
+        const frameData = {
+          ...message.data,
+          frame:
+            message.data.frame && Array.isArray(message.data.frame)
+              ? Buffer.from(message.data.frame)
+              : null,
+          audio:
+            message.data.audio && Array.isArray(message.data.audio)
+              ? Buffer.from(message.data.audio)
+              : null,
+        };
+        // Resolve pending promise first if exists
+        if (this.pendingFrameResolve) {
+          this.pendingFrameResolve(frameData);
+          this.pendingFrameResolve = null;
+        }
+        // Also call the callback for compatibility
         if (this.frameCallback) {
-          // Convert arrays back to Buffers
-          const frameData = {
-            ...message.data,
-            frame: message.data.frame ? Buffer.from(message.data.frame) : null,
-            audio: message.data.audio ? Buffer.from(message.data.audio) : null,
-          };
           this.frameCallback(frameData);
         }
         break;
@@ -175,6 +188,20 @@ export class LibretroWorkerManager {
 
   runFrame() {
     this.sendMessage({ type: 'run-frame' });
+  }
+
+  runFrameAsync(): Promise<any> {
+    return new Promise((resolve) => {
+      this.pendingFrameResolve = resolve;
+      this.sendMessage({ type: 'run-frame' });
+      // Timeout to avoid hanging forever
+      setTimeout(() => {
+        if (this.pendingFrameResolve === resolve) {
+          this.pendingFrameResolve = null;
+          resolve(null);
+        }
+      }, 100);
+    });
   }
 
   setInput(button: number, pressed: boolean) {

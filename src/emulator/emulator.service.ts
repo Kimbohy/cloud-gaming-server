@@ -401,13 +401,10 @@ export class EmulatorService {
       isProcessing = true;
 
       try {
-        // Request a frame from the worker
-        session.worker.runFrame();
+        // Request a frame from the worker and wait for response
+        const frameData = await session.worker.runFrameAsync();
 
-        // Use setImmediate instead of setTimeout for better performance
-        await new Promise((resolve) => setImmediate(resolve));
-
-        if (!session.lastFrameData) {
+        if (!frameData || !frameData.frame) {
           return;
         }
 
@@ -417,7 +414,7 @@ export class EmulatorService {
           width,
           height,
           audio: audioBuffer,
-        } = session.lastFrameData;
+        } = frameData;
 
         // Validate data
         if (!rawFrameBuffer || !width || !height) {
