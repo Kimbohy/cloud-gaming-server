@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <mutex>
 #include <atomic>
+#include <map>
 
 class LibretroCore {
 private:
@@ -34,18 +35,29 @@ private:
     std::atomic<bool> is_active;
     bool game_loaded;
     bool core_loaded;
+    
+    // Mutex for this instance
+    std::mutex instance_mutex;
 
-    // Global mutex for singleton access (libretro cores are not multi-instance safe)
-    static std::mutex global_mutex;
-    static LibretroCore* active_instance;
+    // Global registry to track all active instances and their callbacks
+    static std::mutex global_registry_mutex;
+    static std::map<void*, LibretroCore*> callback_registry;
 
-    // Static callback functions
+    // Static callback functions that dispatch to instance methods
     static bool EnvironmentCallback(unsigned cmd, void* data);
     static void VideoRefreshCallback(const void* data, unsigned width, unsigned height, size_t pitch);
     static void AudioSampleCallback(int16_t left, int16_t right);
     static size_t AudioSampleBatchCallback(const int16_t* data, size_t frames);
     static void InputPollCallback(void);
     static int16_t InputStateCallback(unsigned port, unsigned device, unsigned index, unsigned id);
+    
+    // Instance methods for callbacks
+    bool InstanceEnvironmentCallback(unsigned cmd, void* data);
+    void InstanceVideoRefreshCallback(const void* data, unsigned width, unsigned height, size_t pitch);
+    void InstanceAudioSampleCallback(int16_t left, int16_t right);
+    size_t InstanceAudioSampleBatchCallback(const int16_t* data, size_t frames);
+    void InstanceInputPollCallback(void);
+    int16_t InstanceInputStateCallback(unsigned port, unsigned device, unsigned index, unsigned id);
 
 public:
     LibretroCore();
