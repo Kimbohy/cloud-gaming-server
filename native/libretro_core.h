@@ -47,6 +47,7 @@ private:
     // Global registry to track all active instances and their callbacks
     static std::mutex global_registry_mutex;
     static std::map<void*, LibretroCore*> callback_registry;
+    static thread_local LibretroCore* current_running_instance;
 
     // Static callback functions that dispatch to instance methods
     static bool EnvironmentCallback(unsigned cmd, void* data);

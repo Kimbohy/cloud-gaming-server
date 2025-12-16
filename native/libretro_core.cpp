@@ -7,18 +7,10 @@
 // Static member initialization
 std::mutex LibretroCore::global_registry_mutex;
 std::map<void*, LibretroCore*> LibretroCore::callback_registry;
-
-// Thread-local storage to track which instance is currently running
-thread_local LibretroCore* current_running_instance = nullptr;
+thread_local LibretroCore* LibretroCore::current_running_instance = nullptr;
 
 LibretroCore::LibretroCore() 
     : core_handle(nullptr), 
-      frame_width(0), 
-      frame_height(0), 
-      frame_pitch(0),
-      is_active(false),
-      game_loaded(false),
-      core_loaded(false),
       retro_init(nullptr),
       retro_deinit(nullptr),
       retro_set_environment(nullptr),
@@ -30,7 +22,16 @@ LibretroCore::LibretroCore()
       retro_load_game(nullptr),
       retro_unload_game(nullptr),
       retro_run(nullptr),
-      retro_get_system_av_info(nullptr) {
+      retro_get_system_av_info(nullptr),
+      retro_serialize_size(nullptr),
+      retro_serialize(nullptr),
+      retro_unserialize(nullptr),
+      frame_width(0), 
+      frame_height(0), 
+      frame_pitch(0),
+      is_active(false),
+      game_loaded(false),
+      core_loaded(false) {
     std::memset(input_states, 0, sizeof(input_states));
 }
 
@@ -373,12 +374,9 @@ bool LibretroCore::Serialize(void* data, size_t size) const {
 }
 
 bool LibretroCore::Unserialize(const void* data, size_t size) {
-    std::lock_guard<std::mutex> lock(global_mutex);
+    std::lock_guard<std::mutex> lock(instance_mutex);
     
     if (!game_loaded || !retro_unserialize || !is_active.load()) {
-        return false;
-    }
-    if (active_instance != this) {
         return false;
     }
     return retro_unserialize(data, size);

@@ -15,12 +15,21 @@ interface WorkerMessage {
     | 'set-input'
     | 'stop'
     | 'get-frame'
-    | 'get-audio';
+    | 'get-audio'
+    | 'serialize'
+    | 'unserialize';
   data?: any;
 }
 
 interface WorkerResponse {
-  type: 'ready' | 'frame' | 'audio' | 'error' | 'stopped';
+  type:
+    | 'ready'
+    | 'frame'
+    | 'audio'
+    | 'error'
+    | 'stopped'
+    | 'serialize-result'
+    | 'unserialize-result';
   data?: any;
 }
 
@@ -32,6 +41,9 @@ export class LibretroWorkerManager {
   private errorCallback: ((error: any) => void) | null = null;
   private sessionId: string;
   private pendingFrameResolve: ((frame: any) => void) | null = null;
+  private pendingSerializeResolve: ((state: Buffer | null) => void) | null =
+    null;
+  private pendingUnserializeResolve: ((ok: boolean) => void) | null = null;
 
   constructor(sessionId: string) {
     this.sessionId = sessionId;
@@ -134,11 +146,15 @@ export class LibretroWorkerManager {
           frame:
             message.data.frame && Array.isArray(message.data.frame)
               ? Buffer.from(message.data.frame)
-              : null,
+              : Buffer.isBuffer(message.data.frame)
+                ? message.data.frame
+                : null,
           audio:
             message.data.audio && Array.isArray(message.data.audio)
               ? Buffer.from(message.data.audio)
-              : null,
+              : Buffer.isBuffer(message.data.audio)
+                ? message.data.audio
+                : null,
         };
         // Resolve pending promise first if exists
         if (this.pendingFrameResolve) {
@@ -167,6 +183,27 @@ export class LibretroWorkerManager {
       case 'stopped':
         this.logger.log(`[Session ${this.sessionId}] Worker stopped`);
         break;
+
+      case 'serialize-result': {
+        const stateBuf =
+          message.data?.state && Array.isArray(message.data.state)
+            ? Buffer.from(message.data.state)
+            : null;
+        if (this.pendingSerializeResolve) {
+          this.pendingSerializeResolve(stateBuf);
+          this.pendingSerializeResolve = null;
+        }
+        break;
+      }
+
+      case 'unserialize-result': {
+        const ok = Boolean(message.data?.ok);
+        if (this.pendingUnserializeResolve) {
+          this.pendingUnserializeResolve(ok);
+          this.pendingUnserializeResolve = null;
+        }
+        break;
+      }
 
       default:
         this.logger.warn(
@@ -201,6 +238,35 @@ export class LibretroWorkerManager {
           resolve(null);
         }
       }, 100);
+    });
+  }
+
+  serializeState(): Promise<Buffer | null> {
+    return new Promise((resolve) => {
+      this.pendingSerializeResolve = resolve;
+      this.sendMessage({ type: 'serialize' });
+      setTimeout(() => {
+        if (this.pendingSerializeResolve === resolve) {
+          this.pendingSerializeResolve = null;
+          resolve(null);
+        }
+      }, 500);
+    });
+  }
+
+  unserializeState(state: Buffer): Promise<boolean> {
+    return new Promise((resolve) => {
+      this.pendingUnserializeResolve = resolve;
+      this.sendMessage({
+        type: 'unserialize',
+        data: { state: Array.from(state) },
+      });
+      setTimeout(() => {
+        if (this.pendingUnserializeResolve === resolve) {
+          this.pendingUnserializeResolve = null;
+          resolve(false);
+        }
+      }, 500);
     });
   }
 
@@ -249,6 +315,9 @@ export class LibretroWorkerManager {
     this.frameCallback = null;
     this.readyCallback = null;
     this.errorCallback = null;
+    this.pendingFrameResolve = null;
+    this.pendingSerializeResolve = null;
+    this.pendingUnserializeResolve = null;
   }
 
   isActive(): boolean {

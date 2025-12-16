@@ -13,12 +13,21 @@ interface WorkerMessage {
     | 'set-input'
     | 'stop'
     | 'get-frame'
-    | 'get-audio';
+    | 'get-audio'
+    | 'serialize'
+    | 'unserialize';
   data?: any;
 }
 
 interface WorkerResponse {
-  type: 'ready' | 'frame' | 'audio' | 'error' | 'stopped';
+  type:
+    | 'ready'
+    | 'frame'
+    | 'audio'
+    | 'error'
+    | 'stopped'
+    | 'serialize-result'
+    | 'unserialize-result';
   data?: any;
 }
 
@@ -30,6 +39,7 @@ class LibretroWorker {
   private emulationLoop: NodeJS.Timeout | null = null;
   private lastFrameData: any = null;
   private frameCounter: number = 0;
+  private pendingAudioBuffer: Buffer | null = null;
 
   constructor() {
     // Listen for messages from parent process
@@ -58,6 +68,12 @@ class LibretroWorker {
           break;
         case 'set-input':
           this.setInput(message.data.button, message.data.pressed);
+          break;
+        case 'serialize':
+          await this.serialize();
+          break;
+        case 'unserialize':
+          await this.unserialize(message.data.state);
           break;
         case 'stop':
           await this.stop();
@@ -129,10 +145,16 @@ class LibretroWorker {
         // Cache the latest frame data (no conversion yet to save CPU)
         this.lastFrameData = {
           frameBuffer,
-          audioBuffer,
           width,
           height,
         };
+
+        // Accumulate audio so we don't drop samples when the parent polls at ~30fps
+        if (audioBuffer && audioBuffer.length > 0) {
+          this.pendingAudioBuffer = this.pendingAudioBuffer
+            ? Buffer.concat([this.pendingAudioBuffer, Buffer.from(audioBuffer)])
+            : Buffer.from(audioBuffer);
+        }
 
         // Clear audio buffer after caching
         this.core.clearAudioBuffer();
@@ -152,29 +174,59 @@ class LibretroWorker {
     }
 
     try {
-      const { frameBuffer, audioBuffer, width, height } = this.lastFrameData;
+      const { frameBuffer, width, height } = this.lastFrameData;
+      const audioBuffer = this.pendingAudioBuffer;
+      this.pendingAudioBuffer = null;
 
       // Only convert to arrays when sending (expensive operation)
-      // Only send every other frame (30 FPS for network)
-      if (this.frameCounter % 2 === 0) {
-        this.sendMessage({
-          type: 'frame',
-          data: {
-            frame:
-              frameBuffer && frameBuffer.length > 0
-                ? Array.from(frameBuffer)
-                : null,
-            width,
-            height,
-            audio:
-              audioBuffer && audioBuffer.length > 0
-                ? Array.from(audioBuffer)
-                : null,
-          },
-        });
-      }
+      this.sendMessage({
+        type: 'frame',
+        data: {
+          frame:
+            frameBuffer && frameBuffer.length > 0
+              ? Array.from(frameBuffer)
+              : null,
+          width,
+          height,
+          audio: audioBuffer ?? null,
+        },
+      });
     } catch (error) {
       console.error(`[Worker ${process.pid}] Error sending frame:`, error);
+    }
+  }
+
+  private async serialize() {
+    if (!this.core || !this.isRunning) {
+      this.sendMessage({ type: 'serialize-result', data: { state: null } });
+      return;
+    }
+
+    try {
+      const state = this.core.serialize();
+      this.sendMessage({
+        type: 'serialize-result',
+        data: { state: state ? Array.from(state) : null },
+      });
+    } catch (error) {
+      console.error(`[Worker ${process.pid}] Error serializing:`, error);
+      this.sendMessage({ type: 'serialize-result', data: { state: null } });
+    }
+  }
+
+  private async unserialize(state: number[] | Buffer) {
+    if (!this.core || !this.isRunning || !state) {
+      this.sendMessage({ type: 'unserialize-result', data: { ok: false } });
+      return;
+    }
+
+    try {
+      const buf = Buffer.isBuffer(state) ? state : Buffer.from(state);
+      const ok = this.core.unserialize(buf);
+      this.sendMessage({ type: 'unserialize-result', data: { ok } });
+    } catch (error) {
+      console.error(`[Worker ${process.pid}] Error unserializing:`, error);
+      this.sendMessage({ type: 'unserialize-result', data: { ok: false } });
     }
   }
 
