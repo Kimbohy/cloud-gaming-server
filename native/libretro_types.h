@@ -43,6 +43,11 @@ typedef void (*retro_unload_game_t)(void);
 typedef void (*retro_run_t)(void);
 typedef void (*retro_get_system_av_info_t)(void*);
 
+// Save state functions
+typedef size_t (*retro_serialize_size_t)(void);
+typedef bool (*retro_serialize_t)(void*, size_t);
+typedef bool (*retro_unserialize_t)(const void*, size_t);
+
 // Libretro data structures
 struct retro_game_info {
     const char* path;
