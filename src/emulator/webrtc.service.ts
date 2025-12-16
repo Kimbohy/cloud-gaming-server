@@ -217,19 +217,22 @@ export class WebRTCService {
       // Optimize SDP for low latency gaming
       let sdp = offer.sdp;
 
-      // Set max bandwidth to 5Mbps (5000 kbps) to prevent congestion
-      // This helps keep latency low by avoiding buffer bloat
+      // Add bandwidth constraints and low-latency hints after m=video line
       if (sdp?.includes('m=video')) {
-        sdp = sdp.replace(/(m=video .*\r\n)/, '$1b=AS:5000\r\n');
+        sdp = sdp.replace(
+          /(m=video [^\r\n]*\r\n)/,
+          '$1b=AS:5000\r\na=framerate:60\r\na=x-google-start-bitrate:5000\r\na=x-google-max-bitrate:5000\r\na=x-google-min-bitrate:1000\r\n',
+        );
       }
 
-      const optimizedOffer = new RTCSessionDescription({
+      // Apply modified SDP
+      const modifiedOffer = new RTCSessionDescription({
         type: offer.type,
-        sdp: sdp,
+        sdp,
       });
 
-      await session.peerConnection.setLocalDescription(optimizedOffer);
-      return session.peerConnection.localDescription;
+      await session.peerConnection.setLocalDescription(modifiedOffer);
+      return modifiedOffer;
     } catch (error) {
       this.logger.error(
         `Failed to create offer for session ${sessionId}:`,
@@ -250,14 +253,12 @@ export class WebRTCService {
     }
 
     try {
-      await session.peerConnection.setRemoteDescription(
-        new RTCSessionDescription(answer),
-      );
+      await session.peerConnection.setRemoteDescription(answer);
       this.logger.log(`[${sessionId}] Answer processed successfully`);
       return true;
     } catch (error) {
       this.logger.error(
-        `Failed to handle answer for session ${sessionId}:`,
+        `Failed to process answer for session ${sessionId}:`,
         error,
       );
       return false;
@@ -364,6 +365,7 @@ export class WebRTCService {
   /**
    * Send audio samples through WebRTC with low latency optimization
    * Uses native C++ resampling and ADPCM encoding for maximum performance
+   * Falls back to PCM when ADPCM is unavailable
    * @param sessionId WebRTC session ID
    * @param audioData PCM audio samples (Int16)
    * @param sampleRate Sample rate (e.g., 32040)
@@ -384,14 +386,20 @@ export class WebRTCService {
     }
 
     try {
-      // Send via DataChannel with native C++ ADPCM encoding
+      // Debug: log audio channel state occasionally
+      if (Math.random() < 0.01) {
+        this.logger.debug(
+          `[${sessionId}] Audio channel state: ${session.audioDataChannel?.readyState}, audioData size: ${audioData.length}`,
+        );
+      }
+
+      // Send via DataChannel with native C++ ADPCM encoding when available; fallback to PCM
       if (
         session.audioDataChannel &&
         session.audioDataChannel.readyState === 'open'
       ) {
         const targetSampleRate = 48000;
 
-        // Use native C++ for resampling + ADPCM encoding (much faster)
         const adpcmData = LibretroCore.resampleAndEncodeADPCM(
           audioData,
           sampleRate,
@@ -399,24 +407,36 @@ export class WebRTCService {
           channels,
         );
 
-        if (!adpcmData) {
-          return; // Native method not available or failed
-        }
+        if (adpcmData && adpcmData.length > 0) {
+          // ADPCM path
+          const header = Buffer.alloc(16);
+          header.writeUInt32LE(targetSampleRate, 0);
+          header.writeUInt32LE(channels, 4);
+          header.writeUInt32LE(1, 8); // Format: 1 = ADPCM
+          header.writeUInt32LE(adpcmData.length, 12);
 
-        // Send audio data as binary with metadata header (16 bytes)
-        // Format: [SampleRate(4)][Channels(4)][Format(4)][Length(4)]
-        const header = Buffer.alloc(16);
-        header.writeUInt32LE(targetSampleRate, 0);
-        header.writeUInt32LE(channels, 4);
-        header.writeUInt32LE(1, 8); // Format: 1 = ADPCM
-        header.writeUInt32LE(adpcmData.length, 12);
+          const packet = Buffer.concat([header, adpcmData]);
 
-        const packet = Buffer.concat([header, adpcmData]);
+          try {
+            session.audioDataChannel.send(packet);
+          } catch {
+            // Data channel send failed silently
+          }
+        } else {
+          // PCM fallback: send raw samples
+          const header = Buffer.alloc(16);
+          header.writeUInt32LE(sampleRate, 0);
+          header.writeUInt32LE(channels, 4);
+          header.writeUInt32LE(0, 8); // Format: 0 = PCM
+          header.writeUInt32LE(audioData.length, 12);
 
-        try {
-          session.audioDataChannel.send(packet);
-        } catch {
-          // Data channel send failed silently
+          const packet = Buffer.concat([header, audioData]);
+
+          try {
+            session.audioDataChannel.send(packet);
+          } catch {
+            // Data channel send failed silently
+          }
         }
       }
     } catch {

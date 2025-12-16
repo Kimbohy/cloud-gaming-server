@@ -178,6 +178,13 @@ class LibretroWorker {
       const audioBuffer = this.pendingAudioBuffer;
       this.pendingAudioBuffer = null;
 
+      // Debug log occasionally
+      if (this.frameCounter % 300 === 0) {
+        console.log(
+          `[Worker ${process.pid}] Sending frame: video=${frameBuffer?.length ?? 0}, audio=${audioBuffer?.length ?? 0}`,
+        );
+      }
+
       // Only convert to arrays when sending (expensive operation)
       this.sendMessage({
         type: 'frame',
@@ -188,7 +195,10 @@ class LibretroWorker {
               : null,
           width,
           height,
-          audio: audioBuffer ?? null,
+          audio:
+            audioBuffer && audioBuffer.length > 0
+              ? Array.from(audioBuffer)
+              : null,
         },
       });
     } catch (error) {
