@@ -57,12 +57,15 @@ export class EmulatorService {
       throw new Error(`ROM not found: ${fullRomPath}`);
     }
 
+    // Default to worker mode for strong isolation across sessions; can disable via env
+    const useWorker = process.env.EMULATOR_USE_WORKER !== 'false';
+
     const session: GameSession = {
       id: sessionId,
       romPath: fullRomPath,
       status: 'created',
-      useNativeCore: true, // Use native libretro core by default
-      useWorker: true, // Use worker process for complete isolation
+      useNativeCore: true,
+      useWorker,
       streamMode,
     };
 
@@ -223,8 +226,9 @@ export class EmulatorService {
     }
 
     // Close WebRTC sessions for this game
-    if (this.webrtcService) {
-      await this.webrtcService.closeAllSessionsForGame(sessionId);
+    const webrtc = this.webrtcService as any;
+    if (webrtc?.closeAllSessionsForGame) {
+      await webrtc.closeAllSessionsForGame(sessionId);
     }
 
     this.sessions.delete(sessionId);
@@ -236,7 +240,7 @@ export class EmulatorService {
     const session = this.sessions.get(sessionId);
     if (!session || !session.core) return;
 
-    // Run emulator at 30fps to reduce CPU load when multiple sessions run
+    // Run emulator at 60fps so timing/audio stay correct while still throttling network output
     let frameCount = 0;
     let isProcessing = false;
 
@@ -268,15 +272,16 @@ export class EmulatorService {
 
         // Stream via WebRTC if enabled
         // Limit to 30 FPS for video (send every 2nd frame)
+        const webrtc = this.webrtcService as any;
+
         if (
           (session.streamMode === 'webrtc' || session.streamMode === 'both') &&
-          this.webrtcService &&
+          webrtc &&
           rawFrameBuffer &&
           frameCount % 2 === 0
         ) {
           // Send raw RGBA frame to all WebRTC sessions for this game
-          const webrtcSessions =
-            this.webrtcService.getAllSessionsForGame(sessionId);
+          const webrtcSessions = webrtc.getAllSessionsForGame(sessionId);
 
           // Log occasionally to debug
           if (frameCount % 300 === 0) {
@@ -292,7 +297,7 @@ export class EmulatorService {
 
           for (const webrtcSession of webrtcSessions) {
             if (webrtcSession.isConnected) {
-              this.webrtcService.sendVideoFrame(
+              webrtc.sendVideoFrame(
                 webrtcSession.id,
                 rawFrameBuffer,
                 width,
@@ -327,15 +332,14 @@ export class EmulatorService {
                 session.streamMode === 'both') &&
               this.webrtcService
             ) {
-              const webrtcSessions =
-                this.webrtcService.getAllSessionsForGame(sessionId);
+              const webrtcSessions = webrtc.getAllSessionsForGame(sessionId);
               for (const webrtcSession of webrtcSessions) {
                 if (webrtcSession.isConnected) {
-                  this.webrtcService.sendAudioSamples(
+                  webrtc.sendAudioSamples(
                     webrtcSession.id,
                     audioBuffer,
-                    32040, // mGBA sample rate
-                    2, // Stereo
+                    32040,
+                    2,
                   );
                 }
               }
@@ -371,7 +375,7 @@ export class EmulatorService {
       } finally {
         isProcessing = false;
       }
-    }, 1000 / 30); // 30 FPS - Better performance with multiple sessions
+    }, 1000 / 60); // 60 FPS for accurate emulation; video still throttled to ~30fps
   }
 
   private startWorkerFrameStreaming(sessionId: string): void {
@@ -404,7 +408,8 @@ export class EmulatorService {
         // Request a frame from the worker and wait for response
         const frameData = await session.worker.runFrameAsync();
 
-        if (!frameData || !frameData.frame) {
+        // If neither video nor audio, skip
+        if (!frameData || (!frameData.frame && !frameData.audio)) {
           return;
         }
 
@@ -416,15 +421,13 @@ export class EmulatorService {
           audio: audioBuffer,
         } = frameData;
 
-        // Validate data
-        if (!rawFrameBuffer || !width || !height) {
-          return;
-        }
+        // Video handling only if present and dimensions are valid
+        const hasVideo = rawFrameBuffer && width && height;
 
         // Ensure rawFrameBuffer is a Buffer for WebRTC
         let frameBufferData: Buffer | null = null;
 
-        if (rawFrameBuffer) {
+        if (hasVideo) {
           if (Buffer.isBuffer(rawFrameBuffer)) {
             frameBufferData = rawFrameBuffer;
           } else if (Array.isArray(rawFrameBuffer)) {
@@ -436,20 +439,22 @@ export class EmulatorService {
           }
         }
 
+        const webrtc = this.webrtcService as any;
+
         // Stream via WebRTC if enabled
         // Already at 30 FPS, no need to skip frames
         if (
+          hasVideo &&
           (session.streamMode === 'webrtc' || session.streamMode === 'both') &&
-          this.webrtcService &&
+          webrtc &&
           frameBufferData &&
           frameBufferData.length > 0
         ) {
-          const webrtcSessions =
-            this.webrtcService.getAllSessionsForGame(sessionId);
+          const webrtcSessions = webrtc.getAllSessionsForGame(sessionId);
 
           for (const webrtcSession of webrtcSessions) {
             if (webrtcSession.isConnected) {
-              this.webrtcService.sendVideoFrame(
+              webrtc.sendVideoFrame(
                 webrtcSession.id,
                 frameBufferData,
                 width,
@@ -461,6 +466,7 @@ export class EmulatorService {
 
         // Stream via WebSocket if enabled (already at 30 FPS)
         if (
+          hasVideo &&
           (session.streamMode === 'websocket' ||
             session.streamMode === 'both') &&
           frameBufferData
@@ -512,20 +518,35 @@ export class EmulatorService {
           }
 
           if (!audioBufferData || audioBufferData.length === 0) {
+            // If no audio after conversion, still continue to next frame
             return;
+          }
+
+          // Debug log occasionally
+          if (frameCount % 300 === 0) {
+            this.logger.log(
+              `[Session ${sessionId}] Audio buffer: ${audioBufferData.length} bytes, streamMode=${session.streamMode}`,
+            );
           }
 
           // Stream audio via WebRTC if enabled
           if (
             (session.streamMode === 'webrtc' ||
               session.streamMode === 'both') &&
-            this.webrtcService
+            webrtc
           ) {
-            const webrtcSessions =
-              this.webrtcService.getAllSessionsForGame(sessionId);
+            const webrtcSessions = webrtc.getAllSessionsForGame(sessionId);
+
+            // Debug log occasionally
+            if (frameCount % 300 === 0) {
+              this.logger.log(
+                `[Session ${sessionId}] Sending audio to ${webrtcSessions.length} WebRTC session(s)`,
+              );
+            }
+
             for (const webrtcSession of webrtcSessions) {
               if (webrtcSession.isConnected) {
-                this.webrtcService.sendAudioSamples(
+                webrtc.sendAudioSamples(
                   webrtcSession.id,
                   audioBufferData,
                   32040,
@@ -734,7 +755,7 @@ export class EmulatorService {
    * @param sessionId The session ID
    * @returns Buffer containing the save state, or null if failed
    */
-  captureState(sessionId: string): Buffer | null {
+  async captureState(sessionId: string): Promise<Buffer | null> {
     this.logger.log(`[captureState] Called for session ${sessionId}`);
     const session = this.sessions.get(sessionId);
 
@@ -744,6 +765,12 @@ export class EmulatorService {
         `[captureState] Available sessions: ${Array.from(this.sessions.keys()).join(', ')}`,
       );
       return null;
+    }
+
+    // Worker path supports serialize via IPC
+    if (session.worker) {
+      this.logger.log(`[captureState] Using worker serialize for ${sessionId}`);
+      return session.worker.serializeState();
     }
 
     this.logger.log(
@@ -780,8 +807,16 @@ export class EmulatorService {
    * @param stateData Buffer containing the save state
    * @returns true if successful
    */
-  restoreState(sessionId: string, stateData: Buffer): boolean {
+  async restoreState(sessionId: string, stateData: Buffer): Promise<boolean> {
     const session = this.sessions.get(sessionId);
+
+    if (session?.worker) {
+      this.logger.log(
+        `[restoreState] Using worker unserialize for ${sessionId}`,
+      );
+      return session.worker.unserializeState(stateData);
+    }
+
     if (!session || !session.core || session.status !== 'running') {
       this.logger.warn(`Cannot restore state - session ${sessionId} not valid`);
       return false;
@@ -805,17 +840,32 @@ export class EmulatorService {
    */
   async captureThumbnail(sessionId: string): Promise<Buffer | null> {
     const session = this.sessions.get(sessionId);
-    if (!session || !session.core || session.status !== 'running') {
+    if (!session || session.status !== 'running') {
       return null;
     }
 
-    const frameBuffer = session.core.getFrameBuffer();
-    if (!frameBuffer || frameBuffer.length === 0) {
-      return null;
+    let frameBuffer: Buffer | null = null;
+    let width = 0;
+    let height = 0;
+
+    if (session.core) {
+      frameBuffer = session.core.getFrameBuffer();
+      width = session.core.getFrameWidth();
+      height = session.core.getFrameHeight();
+    } else if (session.worker && session.lastFrameData?.frame) {
+      frameBuffer = session.lastFrameData.frame as Buffer;
+      width = session.lastFrameData.width;
+      height = session.lastFrameData.height;
     }
 
-    const width = session.core.getFrameWidth();
-    const height = session.core.getFrameHeight();
+    if (
+      !frameBuffer ||
+      frameBuffer.length === 0 ||
+      width === 0 ||
+      height === 0
+    ) {
+      return null;
+    }
 
     try {
       // Convert RGBA frame to PNG thumbnail (scaled down)

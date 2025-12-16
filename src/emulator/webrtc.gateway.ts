@@ -184,7 +184,9 @@ export class WebRTCGateway
 
     try {
       this.logger.log(`[WebRTC] Calling emulatorService.captureState...`);
-      const stateData = this.emulatorService.captureState(data.gameSessionId);
+      const stateData = await this.emulatorService.captureState(
+        data.gameSessionId,
+      );
       this.logger.log(
         `[WebRTC] captureState result: ${stateData ? stateData.length + ' bytes' : 'null'}`,
       );
@@ -223,7 +225,7 @@ export class WebRTCGateway
 
     try {
       const stateBuffer = Buffer.from(data.stateData, 'base64');
-      const success = this.emulatorService.restoreState(
+      const success = await this.emulatorService.restoreState(
         data.gameSessionId,
         stateBuffer,
       );
